@@ -1271,7 +1271,11 @@ class Summary(_HtmlPage):
             return ""
         if not bool(self.ds["cloud_suspect"].values[0]):
             return ""
-        from tipopac.clouds import KAQ_PWV_MAX_MM, TAU_RESID_RMS_MAX
+        from tipopac.clouds import (
+            KAQ_PWV_EXCESS_MAX_MM,
+            KAQ_PWV_MAX_MM,
+            TAU_RESID_RMS_MAX,
+        )
 
         reasons = []
         rms = float(self.ds["tau_resid_rms"].values[0])
@@ -1285,6 +1289,16 @@ class Summary(_HtmlPage):
                 f"Ka/Q-implied PWV above {KAQ_PWV_MAX_MM:.0f} mm on scan(s) "
                 + ", ".join(str(int(s)) for s in wet)
             )
+        if "pwv_kaq_excess" in self.ds.data_vars:
+            over = self.ds["scan"].values[
+                self.ds["pwv_kaq_excess"].values > KAQ_PWV_EXCESS_MAX_MM
+            ]
+            if over.size:
+                reasons.append(
+                    f"Ka/Q-implied PWV exceeds HRRR by more than "
+                    f"{KAQ_PWV_EXCESS_MAX_MM:.0f} mm on scan(s) "
+                    + ", ".join(str(int(s)) for s in over)
+                )
         return (
             '<p class="warn">Possible cloud contamination: '
             + escape("; ".join(reasons))
@@ -1397,10 +1411,16 @@ class Summary(_HtmlPage):
             if "pwv_kaq" in ds.data_vars
             else missing
         )
+        excess = (
+            [self._fmt(v, "+.1f") for v in ds["pwv_kaq_excess"].values]
+            if "pwv_kaq_excess" in ds.data_vars
+            else missing
+        )
         return [
             ("GFS cloud T/L/M/H [%]", cover),
             ("τ excess vs model", resid),
             ("Ka/Q-implied PWV [mm]", pwv),
+            ("Ka/Q PWV − HRRR [mm]", excess),
         ]
 
 

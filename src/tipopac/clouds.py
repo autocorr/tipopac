@@ -14,6 +14,7 @@ from tipopac.schema import antenna_weighted_tau, inverse_variance_mean
 __all__ = [
     "attach_cloud_diagnostics",
     "kaq_implied_pwv",
+    "kaq_pwv_excess",
     "tau_residual_frac",
     "tau_residual_stats",
 ]
@@ -25,6 +26,7 @@ DRY_BANDS: tuple[str, ...] = ("Ka", "Q")
 MIN_SCATTER_SCANS: int = 4
 TAU_RESID_RMS_MAX: float = 0.06
 KAQ_PWV_MAX_MM: float = 30.0
+KAQ_PWV_EXCESS_MAX_MM: float = 10.0
 
 
 def _band_tau(ds: xr.Dataset, bands: tuple[str, ...]) -> tuple[np.ndarray, np.ndarray]:
@@ -94,23 +96,42 @@ def attach_cloud_diagnostics(
     resid = tau_residual_frac(ds)
     rms, mean = tau_residual_stats(ds, resid)
     pwv, pwv_err = kaq_implied_pwv(ds, grids, freqs_Hz)
+    excess = kaq_pwv_excess(ds, pwv)
     scan_group = ds["scan_group"].values
+    n_group = rms.size
+    scatter = rms > TAU_RESID_RMS_MAX
     wet = np.array(
-        [bool(np.any(pwv[scan_group == k] > KAQ_PWV_MAX_MM)) for k in range(rms.size)]
+        [np.any(pwv[scan_group == k] > KAQ_PWV_MAX_MM) for k in range(n_group)]
     )
-    suspect = (rms > TAU_RESID_RMS_MAX) | wet
+    over = np.array(
+        [
+            np.any(excess[scan_group == k] > KAQ_PWV_EXCESS_MAX_MM)
+            for k in range(n_group)
+        ]
+    )
+    suspect = scatter | wet | over
     ds["tau_resid_frac"] = (("scan",), resid.values.astype(np.float32))
     ds["tau_resid_rms"] = (("group",), rms.astype(np.float32))
     ds["tau_resid_mean"] = (("group",), mean.astype(np.float32))
     ds["pwv_kaq"] = (("scan",), pwv.astype(np.float32))
     ds["pwv_kaq_err"] = (("scan",), pwv_err.astype(np.float32))
+    ds["pwv_kaq_excess"] = (("scan",), excess.astype(np.float32))
     ds["cloud_suspect"] = (("group",), suspect)
     for k in np.flatnonzero(suspect):
-        pwv_k = pwv[scan_group == k]
-        _log.warning(
-            "group %d: possible cloud contamination (τ residual RMS %.1f %%, "
-            "max Ka/Q-implied PWV %.1f mm)",
-            k,
-            100.0 * rms[k],
-            np.nanmax(pwv_k) if np.isfinite(pwv_k).any() else np.nan,
-        )
+        tests = [
+            name
+            for name, hit in (
+                ("τ scatter", scatter[k]),
+                ("Ka/Q PWV", wet[k]),
+                ("Ka/Q PWV − HRRR", over[k]),
+            )
+            if hit
+        ]
+        _log.warning("group %d: possible cloud contamination (%s)", k, ", ".join(tests))
+
+
+def kaq_pwv_excess(ds: xr.Dataset, pwv_kaq: np.ndarray) -> np.ndarray:
+    """Ka/Q-implied PWV minus the HRRR profile PWV; NaN without an HRRR profile."""
+    if ds.attrs.get("atm_profile_source") != "open_meteo" or "pwv_model" not in ds:
+        return np.full(pwv_kaq.shape, np.nan)
+    return pwv_kaq - ds["pwv_model"].values.astype(np.float64)

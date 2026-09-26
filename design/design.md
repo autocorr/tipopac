@@ -328,6 +328,7 @@ Data variables — cloud diagnostics (filled by clouds.attach_cloud_diagnostics,
   tau_resid_mean   (group,)                                float32
   pwv_kaq          (scan,)                                 float32   mm   Ka/Q-implied PWV
   pwv_kaq_err      (scan,)                                 float32   mm
+  pwv_kaq_excess   (scan,)                                 float32   mm   pwv_kaq − pwv_model (open-meteo only)
   cloud_suspect    (group,)                                bool
 
 Attrs
@@ -648,12 +649,17 @@ or ice, so cloud shows up as excess opacity against the group's `am_tau`.
   that scan's Ka/Q cells alone. Ka/Q is dry-dominated, so an implausible
   water column there flags excess opacity. The value is capped at the
   grid top.
-- **Verdict.** `cloud_suspect(group)` is set when
-  `tau_resid_rms > TAU_RESID_RMS_MAX` or any `pwv_kaq > KAQ_PWV_MAX_MM`.
-  Both thresholds (6 %, 30 mm) are calibrated on the `THIG0007_wide_CXUKAQ`
-  archive: no clear-sky scan exceeds 30 mm, and 6 % flags few clear-sky
-  groups.
-  It feeds nothing back into the fit or the caltables.
+- **Ka/Q PWV − HRRR.** `pwv_kaq_excess(scan) = pwv_kaq − pwv_model`. It is
+  one-sided and works on a single scan, and the Stage-B fit does not dilute
+  it. It is NaN without an open-meteo profile.
+- **Verdict.** `cloud_suspect(group)` is set when any of three tests fires:
+  `tau_resid_rms > TAU_RESID_RMS_MAX` (6 %), any
+  `pwv_kaq > KAQ_PWV_MAX_MM` (30 mm), or any
+  `pwv_kaq_excess > KAQ_PWV_EXCESS_MAX_MM` (10 mm). The thresholds come
+  from the `THIG0007_wide_CXUKAQ` archive, split by GFS cover. With all
+  layers clear, 3 of 641 Ka/Q scans exceed 10 mm of excess. GFS high-layer
+  cover is not benign: excess and scatter rise with it.
+  The verdict feeds nothing back into the fit or the caltables.
 
 ---
 
@@ -894,7 +900,7 @@ group's metadata + per-scan stats table). Per run: `run_summary.html` at
 the top level — run-global metadata plus the group index (member scans,
 UTC span, fitted PWV) — surfaced as the weblog's landing view.
 When the §6.2 variables are present, `summary.html` adds the τ-scatter meta row,
-the per-scan GFS cloud cover, τ excess and Ka/Q-implied PWV rows, and a
+the per-scan GFS cloud cover, τ excess, Ka/Q-implied PWV and PWV-excess rows, and a
 warning banner for a `cloud_suspect` group. The run index adds τ-scatter RMS
 and cloud-verdict columns.
 

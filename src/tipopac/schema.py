@@ -111,6 +111,7 @@ OPTIONAL_DATA_VARS: dict[str, tuple[tuple[str, ...], np.dtype]] = {
     "tau_resid_mean": (("group",), np.dtype(np.float32)),
     "pwv_kaq": (("scan",), np.dtype(np.float32)),
     "pwv_kaq_err": (("scan",), np.dtype(np.float32)),
+    "pwv_kaq_excess": (("scan",), np.dtype(np.float32)),
     "cloud_suspect": (("group",), np.dtype(np.bool_)),
 }
 

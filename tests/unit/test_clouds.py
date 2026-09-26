@@ -58,3 +58,30 @@ def test_attach_flags_scatter_group() -> None:
     ds = _ds()
     clouds.attach_cloud_diagnostics(ds, {}, ds["frequency"].values)
     assert ds["cloud_suspect"].values.tolist() == [False]
+
+
+def test_excess_needs_hrrr_profile() -> None:
+    ds = _ds(n_scan=2)
+    ds["pwv_model"] = (("scan",), np.array([5.0, 6.0], dtype=np.float32))
+    pwv = np.array([20.0, np.nan])
+    ds.attrs["atm_profile_source"] = "open_meteo"
+    np.testing.assert_allclose(clouds.kaq_pwv_excess(ds, pwv), [15.0, np.nan])
+    ds.attrs["atm_profile_source"] = "afgl_midlatitude_summer"
+    assert np.isnan(clouds.kaq_pwv_excess(ds, pwv)).all()
+
+
+def test_excess_alone_sets_suspect(monkeypatch) -> None:
+    grid = make_pwv_grid()
+    ds = _ds(n_scan=2)
+    freqs = np.array([27e9, 29e9])
+    ds = ds.assign_coords(frequency=("spw", freqs), band=("spw", ["Ka", "Ka"]))
+    ds["tau_zenith"][:] = grid.lookup(9.0, freqs)[0][None, None, :]
+    ds["pwv_model"] = (("scan",), np.array([8.5, 9.0], dtype=np.float32))
+    ds.attrs["atm_profile_source"] = "open_meteo"
+    monkeypatch.setattr(clouds, "KAQ_PWV_EXCESS_MAX_MM", 5.0)
+    clouds.attach_cloud_diagnostics(ds, {0: grid, 1: grid}, freqs)
+    assert ds["cloud_suspect"].values.tolist() == [False]
+    ds["pwv_model"][:] = [2.0, 9.0]
+    clouds.attach_cloud_diagnostics(ds, {0: grid, 1: grid}, freqs)
+    np.testing.assert_allclose(ds["pwv_kaq_excess"].values, [7.0, 0.0], atol=0.02)
+    assert ds["cloud_suspect"].values.tolist() == [True]

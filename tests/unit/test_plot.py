@@ -1230,3 +1230,12 @@ def test_summary_cloud_insufficient_scans_and_absent() -> None:
     assert "insufficient scans (2)" in body
     assert 'class="warn"' not in body
     assert "<th>GFS cloud T/L/M/H [%]</th><td>—</td>" in _summary_html()
+
+
+def test_summary_reports_hrrr_pwv_excess() -> None:
+    ds = _cloud_ds(0.02, True, [20.0, 8.0])
+    ds["pwv_kaq_excess"] = (("scan",), np.array([12.0, 1.5], dtype=np.float32))
+    body = PlotData(ds).summary()._render()
+    assert "<th>Ka/Q PWV − HRRR [mm]</th><td>+12.0</td><td>+1.5</td>" in body
+    assert "exceeds HRRR by more than 10 mm on scan(s) 1" in body
+    assert "τ scatter" not in body.split('class="warn"')[1].split("</p>")[0]
