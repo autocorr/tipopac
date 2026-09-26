@@ -1,0 +1,60 @@
+"""Unit tests for tipopac.clouds (design.md §6.2)."""
+
+from __future__ import annotations
+
+import numpy as np
+
+from tipopac import clouds, schema
+
+from tests.factories import make_fitted_dataset, make_pwv_grid
+
+
+def _ds(n_scan: int = 5, excess: list[float] | None = None):
+    ds = make_fitted_dataset(n_scan=n_scan, n_ant=2, n_spw=2, with_am=True)
+    if excess is not None:
+        ds["tau_zenith"] *= (1.0 + np.asarray(excess, dtype=np.float32))[:, None, None]
+    return ds
+
+
+def test_residual_zero_when_tau_matches_model() -> None:
+    ds = _ds()
+    np.testing.assert_allclose(clouds.tau_residual_frac(ds), 0.0, atol=1e-6)
+
+
+def test_residual_stats_recover_injected_excess() -> None:
+    excess = [0.0, 0.1, -0.1, 0.2, 0.0]
+    ds = _ds(excess=excess)
+    rms, mean = clouds.tau_residual_stats(ds, clouds.tau_residual_frac(ds))
+    np.testing.assert_allclose(rms, np.sqrt(np.mean(np.square(excess))), rtol=1e-4)
+    np.testing.assert_allclose(mean, np.mean(excess), atol=1e-5)
+
+
+def test_residual_stats_nan_below_min_scans() -> None:
+    ds = _ds(n_scan=clouds.MIN_SCATTER_SCANS - 1)
+    rms, mean = clouds.tau_residual_stats(ds, clouds.tau_residual_frac(ds))
+    assert np.isnan(rms).all() and np.isnan(mean).all()
+
+
+def test_kaq_implied_pwv() -> None:
+    grid = make_pwv_grid()
+    ds = _ds(n_scan=2)
+    freqs = np.array([27e9, 29e9])
+    ds = ds.assign_coords(frequency=("spw", freqs), band=("spw", ["Ka", "Ka"]))
+    ds["tau_zenith"][:] = grid.lookup(7.0, freqs)[0][None, None, :]
+    pwv, _ = clouds.kaq_implied_pwv(ds, {0: grid, 1: grid}, freqs)
+    np.testing.assert_allclose(pwv, 7.0, atol=0.01)
+
+    ds = ds.assign_coords(band=("spw", ["K", "K"]))
+    pwv, _ = clouds.kaq_implied_pwv(ds, {0: grid, 1: grid}, freqs)
+    assert np.isnan(pwv).all()
+
+
+def test_attach_flags_scatter_group() -> None:
+    ds = _ds(excess=[0.0, 0.1, -0.1, 0.2, 0.0])
+    clouds.attach_cloud_diagnostics(ds, {}, ds["frequency"].values)
+    assert ds["cloud_suspect"].values.tolist() == [True]
+    schema.validate(ds)
+
+    ds = _ds()
+    clouds.attach_cloud_diagnostics(ds, {}, ds["frequency"].values)
+    assert ds["cloud_suspect"].values.tolist() == [False]

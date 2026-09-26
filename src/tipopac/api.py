@@ -522,6 +522,7 @@ class TippingAnalysis:
 
         from tipopac import fit
         from tipopac.anchor import attach_stage_b, compute_t_mean_grid
+        from tipopac.clouds import attach_cloud_diagnostics
 
         # Stage A + Stage B. Build grids if not done already; the grid
         # drives both the Stage A T_mean input and the Stage B PWV anchor
@@ -555,6 +556,7 @@ class TippingAnalysis:
             freqs_Hz,
             group_duration_s=group_duration_s,
         )
+        attach_cloud_diagnostics(self._ds, grids_by_pos, freqs_Hz)
 
         # Stage C. Skipped under independent_tau_solve, whose tau_zenith the
         # anchor is fit to — pinning c to it would fold that mode's own

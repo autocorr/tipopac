@@ -106,6 +106,12 @@ OPTIONAL_DATA_VARS: dict[str, tuple[tuple[str, ...], np.dtype]] = {
     "pwv_profile_source": (("scan",), np.dtype("O")),
     "pwv_model": (("scan",), np.dtype(np.float32)),
     "cloud_cover": (("scan", "cloud_layer"), np.dtype(np.float32)),
+    "tau_resid_frac": (("scan",), np.dtype(np.float32)),
+    "tau_resid_rms": (("group",), np.dtype(np.float32)),
+    "tau_resid_mean": (("group",), np.dtype(np.float32)),
+    "pwv_kaq": (("scan",), np.dtype(np.float32)),
+    "pwv_kaq_err": (("scan",), np.dtype(np.float32)),
+    "cloud_suspect": (("group",), np.dtype(np.bool_)),
 }
 
 # Written by fit() alongside the group-dimensioned vars above.

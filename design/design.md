@@ -322,6 +322,14 @@ Data variables — atmospheric anchor (filled by anchor.attach_stage_b)
   am_freq_grid     (frequency_dense,)                      float64   Hz   dense am output axis (1–51 GHz), shared by all groups
   am_tau           (group, frequency_dense)                float64   nepers, at each group's representative PWV
 
+Data variables — cloud diagnostics (filled by clouds.attach_cloud_diagnostics, §6.2)
+  tau_resid_frac   (scan,)                                 float32   τ/τ_am − 1, K/Ka/Q
+  tau_resid_rms    (group,)                                float32
+  tau_resid_mean   (group,)                                float32
+  pwv_kaq          (scan,)                                 float32   mm   Ka/Q-implied PWV
+  pwv_kaq_err      (scan,)                                 float32   mm
+  cloud_suspect    (group,)                                bool
+
 Attrs
   source_path         : str
   source_format       : "ms" | "sdm"
@@ -624,6 +632,26 @@ reconstructs unmeasured cells at `c = 1`.
 
 Skipped under `independent_tau_solve`: the anchor is fit to that mode's
 `tau_zenith`, so `c` would absorb its opacity bias.
+
+## 6.2 Cloud diagnostics (`clouds.py`)
+
+Report-only; runs after Stage B in both modes. am models no cloud liquid
+or ice, so cloud shows up as excess opacity against the group's `am_tau`.
+
+- **Scatter.** Per `(scan, spw)` over K/Ka/Q, `δ = τ/τ_am − 1` on the
+  antenna-weighted τ. Each scan's inverse-variance mean is
+  `tau_resid_frac(scan)`. Over the group's scans, the RMS and mean are
+  `tau_resid_rms(group)` and `tau_resid_mean(group)`, NaN below
+  `MIN_SCATTER_SCANS`. The fitted PWV absorbs part of any cloud excess,
+  so δ understates it.
+- **Ka/Q PWV.** For the few-scan case: `pwv_kaq(scan)` is `anchor_pwv` on
+  that scan's Ka/Q cells alone. Ka/Q is dry-dominated, so an implausible
+  water column there flags excess opacity. The value is capped at the
+  grid top.
+- **Verdict.** `cloud_suspect(group)` is set when
+  `tau_resid_rms > TAU_RESID_RMS_MAX` or any `pwv_kaq > KAQ_PWV_MAX_MM`.
+  Both thresholds are calibrated on the `THIG0007_wide_CXUKAQ` archive.
+  It feeds nothing back into the fit or the caltables.
 
 ---
 
