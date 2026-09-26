@@ -105,6 +105,7 @@ OPTIONAL_DATA_VARS: dict[str, tuple[tuple[str, ...], np.dtype]] = {
     "surface_pressure_hPa": (("scan",), np.dtype(np.float64)),
     "pwv_profile_source": (("scan",), np.dtype("O")),
     "pwv_model": (("scan",), np.dtype(np.float32)),
+    "cloud_cover": (("scan", "cloud_layer"), np.dtype(np.float32)),
 }
 
 # Written by fit() alongside the group-dimensioned vars above.

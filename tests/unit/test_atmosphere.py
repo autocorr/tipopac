@@ -20,6 +20,25 @@ from tipopac.timeutils import mjd_s_to_unix_s as _mjd_s_to_unix_s
 # ---------------------------------------------------------------------------
 
 
+_CLOUD_CALLS: list[tuple[str, str]] = []
+
+
+@pytest.fixture(autouse=True)
+def _stub_cloud_cover(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep unit tests off the GFS cloud-cover endpoint."""
+    import tipopac.atmosphere as atm_mod
+
+    _CLOUD_CALLS.clear()
+
+    def _fake(lat, lon, date_start, date_end):
+        _CLOUD_CALLS.append((date_start, date_end))
+        hour_unix_s = _mjd_s_to_unix_s(np.array([5212036800.0, 5212040400.0]))
+        cover = np.array([[0.5, 0.0, 0.5, 0.1], [1.0, 0.0, 0.9, 0.2]])
+        return hour_unix_s, cover, {"model": "gfs_global"}
+
+    monkeypatch.setattr(atm_mod, "_fetch_cloud_cover", _fake)
+
+
 def _make_fitted_ds(
     tau0: float = 0.04,
     n_scan: int = 2,
@@ -326,6 +345,33 @@ def test_attach_profile_open_meteo_called_once(
         assert np.all(np.isfinite(ds["atm_h2o_vmr"].values[i][keep]))
     # attr is JSON, not a dict: NetCDF attrs take no dicts (design.md §4)
     assert json.loads(ds.attrs["open_meteo_query"]) == {"endpoint": "fake"}
+    assert ds["cloud_cover"].dims == ("scan", "cloud_layer")
+    np.testing.assert_allclose(ds["cloud_cover"].values[:, 0], [0.5, 0.5])
+    assert json.loads(ds.attrs["cloud_cover_query"]) == {"model": "gfs_global"}
+
+
+def test_attach_profile_cloud_failure_keeps_profile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import tipopac.atmosphere as atm_mod
+
+    def _fail(*_a, **_k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(atm_mod, "_fetch_cloud_cover", _fail)
+    monkeypatch.setattr(atm_mod, "_fetch_open_meteo", _fail)
+    monkeypatch.setattr(atm_mod.time, "sleep", lambda _s: None)
+    ds = _make_fitted_ds(n_scan=2, freqs_Hz=[22.2e9])
+    attach_profile(ds, source="open-meteo")
+    assert "atm_pressure" in ds.data_vars
+    assert "cloud_cover" not in ds.data_vars
+
+
+def test_attach_profile_afgl_skips_cloud_cover() -> None:
+    ds = _make_fitted_ds(n_scan=2, freqs_Hz=[22.2e9])
+    attach_profile(ds, source="afgl")
+    assert not _CLOUD_CALLS
+    assert "cloud_cover" not in ds.data_vars
 
 
 def test_attach_profile_surface_on_a_level_stays_monotonic(
@@ -423,3 +469,16 @@ def test_fetch_open_meteo_live() -> None:
     assert (temperature.to(u.K).value > 0).all()
     assert (h2o_vmr.value >= 0).all()
     assert "endpoint" in meta
+
+
+@pytest.mark.network
+def test_fetch_cloud_cover_live() -> None:
+    from tipopac.atmosphere import _VLA_LAT, _VLA_LON, _fetch_cloud_cover
+
+    date_str = (datetime.now(tz=timezone.utc) - timedelta(days=90)).strftime("%Y-%m-%d")
+    hour_unix_s, cover, meta = _fetch_cloud_cover(
+        _VLA_LAT, _VLA_LON, date_str, date_str
+    )
+    assert cover.shape == (hour_unix_s.size, 4)
+    assert np.nanmax(cover) <= 1.0
+    assert meta["model"] == "gfs_global"

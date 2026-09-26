@@ -267,6 +267,7 @@ Dimensions
   xyz            (3,)               -          ITRF axis label for antenna_position
   atm_level      (n_levels,)        -          pressure-level axis from §7.1
   frequency_dense (n_freq,)         -          dense am output grid axis
+  cloud_layer    (4,)               str        "total", "low", "mid", "high"
   group          (n_groups,)        int        Stage-B time group (§6); post-fit only
 
 Coords
@@ -313,6 +314,7 @@ Data variables — atmospheric profile (filled by atmosphere.attach_profile)
   surface_pressure_hPa (scan,)                             float64   hPa  per-scan median (NaN when no weather_P)
   pwv_profile_source   (scan,)                             str       per-scan grid provenance (set by build_atm_grids)
   pwv_model            (scan,)                             float32   mm   PWV of the un-scaled profile (set by build_atm_grids)
+  cloud_cover          (scan, cloud_layer)                 float32   GFS cloud fraction 0–1, layers total/low/mid/high
 
 Data variables — atmospheric anchor (filled by anchor.attach_stage_b)
   pwv              (group, antenna)                        float32   mm   per-antenna fitted PWV, per time group
@@ -333,6 +335,7 @@ Attrs
   selected_bands      : list[str]           (sorted unique band labels present after filtering)
   atm_profile_source  : "open_meteo" | "afgl_<climatology>"
   open_meteo_query    : str  (JSON; provenance: lat, lon, time, endpoint, model; absent when unused)
+  cloud_cover_query   : str  (JSON; same fields, for the GFS cloud-cover call; absent when unused)
   spillover_model     : str              (η(ν) model label; absent when the term is off)
   spillover_eta_coef  : list[float]      (η(ν) polynomial coefficients; same)
 ```
@@ -633,6 +636,13 @@ inside the per-sample fit loop.
 
 The **single** network-touching stage. Idempotent: re-running on a
 dataset that already has `atm_pressure` is a no-op.
+
+- **Cloud cover.** On the open-meteo route (on or after the archive
+  start), one more call fetches `cloud_cover{,_low,_mid,_high}` from
+  `models=gfs_global`: a ~13–25 km cell, since one 3 km HRRR cell can miss
+  cloud over the Plains. The nearest hour is written per scan to
+  `cloud_cover(scan, cloud_layer)`. It is a single attempt; a
+  failure logs a warning, omits the var, and never affects the profile.
 
 - **`source="open-meteo"` (default).** One HTTP call against
   `historical-forecast-api.open-meteo.com/v1/forecast` with

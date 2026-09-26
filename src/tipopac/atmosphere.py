@@ -73,6 +73,8 @@ _OM_TIMEOUT_S = 15.0
 _OM_HRRR_ARCHIVE_START = "2021-03-23"
 
 _OM_PRESSURE_LEVELS: list[int] = list(range(825, 75, -25))
+_OM_CLOUD_MODEL = "gfs_global"
+CLOUD_LAYERS: tuple[str, ...] = ("total", "low", "mid", "high")
 _AFGL_STITCH_TOP_hPa: float = 1.0
 
 # ---------------------------------------------------------------------------
@@ -138,6 +140,8 @@ def attach_profile(
 
     if source == "open-meteo":
         date_start, date_end = _utc_date_range(scan_starts, scan_ends)
+        if date_start >= _OM_HRRR_ARCHIVE_START:
+            _attach_cloud_cover(ds, scan_starts, date_start, date_end)
         if date_start < _OM_HRRR_ARCHIVE_START:
             _log.warning(
                 "observation start %s predates open-meteo gfs_hrrr "
@@ -254,6 +258,31 @@ def _utc_date_range(
     return dt_min.strftime("%Y-%m-%d"), dt_max.strftime("%Y-%m-%d")
 
 
+def _nearest_hour_idx(
+    hour_unix_s: np.ndarray, scan_starts_mjd_s: np.ndarray
+) -> np.ndarray:
+    """Index of the hourly slice closest to each scan start."""
+    scan_unix_s = _mjd_s_to_unix_s(scan_starts_mjd_s)
+    return np.argmin(np.abs(scan_unix_s[:, None] - hour_unix_s[None, :]), axis=1)
+
+
+def _attach_cloud_cover(
+    ds: xr.Dataset, scan_starts_mjd_s: np.ndarray, date_start: str, date_end: str
+) -> None:
+    """Write GFS ``cloud_cover(scan, cloud_layer)``; log and skip on failure."""
+    try:
+        hour_unix_s, cover, meta = _fetch_cloud_cover(
+            _VLA_LAT, _VLA_LON, date_start, date_end
+        )
+    except Exception as exc:
+        _log.warning("GFS cloud-cover fetch failed; no cloud_cover written: %s", exc)
+        return
+    idx = _nearest_hour_idx(hour_unix_s, scan_starts_mjd_s)
+    ds.coords["cloud_layer"] = list(CLOUD_LAYERS)
+    ds["cloud_cover"] = (("scan", "cloud_layer"), cover[idx].astype(np.float32))
+    ds.attrs["cloud_cover_query"] = json.dumps(meta, default=str)
+
+
 def _pick_hourly_per_scan_and_clip(
     p_grid: u.Quantity,
     t_grid: u.Quantity,
@@ -270,11 +299,9 @@ def _pick_hourly_per_scan_and_clip(
     trailing edge to a common ``n_level'`` (= max clipped length); index 0 is
     each scan's own surface, increasing index moves up in altitude.
     """
-    scan_unix_s = _mjd_s_to_unix_s(scan_starts_mjd_s)
-    diff = np.abs(scan_unix_s[:, None] - hour_unix_s[None, :])
-    hour_idx = np.argmin(diff, axis=1)  # (n_scan,)
+    hour_idx = _nearest_hour_idx(hour_unix_s, scan_starts_mjd_s)
 
-    n_scan = scan_unix_s.size
+    n_scan = hour_idx.size
     t_K = t_grid.to(u.K).value  # (n_hour, n_level)
     h_vmr = np.asarray(h_grid.value)  # (n_hour, n_level)
 
@@ -498,6 +525,51 @@ def _fetch_open_meteo(
     )
 
     return pressure_q, temperature_q, h2o_vmr, hour_unix_s, query_meta
+
+
+def _fetch_cloud_cover(
+    lat: float, lon: float, date_start: str, date_end: str
+) -> tuple[np.ndarray, np.ndarray, dict]:
+    """Fetch hourly GFS cloud cover as ``(hour_unix_s, cover(n_hour, 4), meta)``."""
+    import openmeteo_requests
+
+    end_dt = datetime.strptime(date_end, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    age_days = (datetime.now(tz=timezone.utc) - end_dt).total_seconds() / 86400.0
+    url = _OM_ARCHIVE_URL if age_days > _OM_FORECAST_HORIZON_DAYS else _OM_FORECAST_URL
+    names = [
+        "cloud_cover" if k == "total" else f"cloud_cover_{k}" for k in CLOUD_LAYERS
+    ]
+    params: dict = {
+        "latitude": lat,
+        "longitude": lon,
+        "hourly": names,
+        "start_date": date_start,
+        "end_date": date_end,
+        "models": _OM_CLOUD_MODEL,
+        "timezone": "UTC",
+    }
+    client = openmeteo_requests.Client()
+    responses = client.weather_api(url, params=params, timeout=_OM_TIMEOUT_S)
+    hourly: Any = responses[0].Hourly()
+    if hourly is None or hourly.VariablesLength() != len(names):
+        raise RuntimeError("open-meteo cloud-cover response is incomplete")
+    hour_unix_s = np.arange(hourly.Time(), hourly.TimeEnd(), hourly.Interval()).astype(
+        np.float64
+    )
+    n_hour = hour_unix_s.size
+    cover = np.stack(
+        [hourly.Variables(i).ValuesAsNumpy()[:n_hour] for i in range(len(names))],
+        axis=1,
+    ).astype(np.float64)
+    meta = {
+        "lat": lat,
+        "lon": lon,
+        "date_start": date_start,
+        "date_end": date_end,
+        "endpoint": url,
+        "model": _OM_CLOUD_MODEL,
+    }
+    return hour_unix_s, cover / 100.0, meta
 
 
 def _stitch_afgl_upper(
