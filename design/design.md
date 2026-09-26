@@ -893,6 +893,10 @@ no chart class is group-aware. Per group: a textual `summary.html` (that
 group's metadata + per-scan stats table). Per run: `run_summary.html` at
 the top level — run-global metadata plus the group index (member scans,
 UTC span, fitted PWV) — surfaced as the weblog's landing view.
+When the §6.2 variables are present, `summary.html` adds the τ-scatter meta row,
+the per-scan GFS cloud cover, τ excess and Ka/Q-implied PWV rows, and a
+warning banner for a `cloud_suspect` group. The run index adds τ-scatter RMS
+and cloud-verdict columns.
 
 Two τ tables, both built by `tables.py`: `model_opacity.tsv` is the
 model curve on the uniform 1–51 GHz am grid; `measured_opacity.tsv` is

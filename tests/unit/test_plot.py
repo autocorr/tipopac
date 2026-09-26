@@ -1197,3 +1197,36 @@ def test_summary_names_its_group() -> None:
     ds = _regroup(_make_plot_ds(n_scan=4), [0, 0, 1, 1])
     body = PlotData(schema.select_group(ds, 1)).summary()._render()
     assert "<dd>Group 1</dd>" in body
+
+
+def _cloud_ds(rms: float, suspect: bool, pwv_kaq: list[float]) -> xr.Dataset:
+    ds = _make_plot_ds(n_scan=2)
+    ds.coords["cloud_layer"] = ["total", "low", "mid", "high"]
+    ds["cloud_cover"] = (
+        ("scan", "cloud_layer"),
+        np.array([[1.0, 0.0, 0.9, 0.2], [0.5, 0.0, 0.5, 0.0]], dtype=np.float32),
+    )
+    ds["tau_resid_frac"] = (("scan",), np.array([0.1, -0.05], dtype=np.float32))
+    ds["tau_resid_rms"] = (("group",), np.array([rms], dtype=np.float32))
+    ds["tau_resid_mean"] = (("group",), np.array([0.025], dtype=np.float32))
+    ds["pwv_kaq"] = (("scan",), np.array(pwv_kaq, dtype=np.float32))
+    ds["cloud_suspect"] = (("group",), np.array([suspect]))
+    return ds
+
+
+def test_summary_cloud_rows_and_warning() -> None:
+    body = PlotData(_cloud_ds(0.08, True, [35.0, 50.0])).summary()._render()
+    assert "<th>GFS cloud T/L/M/H [%]</th><td>100/0/90/20</td>" in body
+    assert "<td>+10.0%</td>" in body
+    assert "<td>35.0</td><td>≥ 50</td>" in body
+    assert "RMS 8.0%, mean +2.5% (2 scans)" in body
+    assert 'class="warn"' in body and "scan(s) 1, 2" in body
+    run = PlotData(_cloud_ds(0.08, True, [35.0, 50.0])).run_summary()._render()
+    assert "<td>8.0%</td><td>suspect</td>" in run
+
+
+def test_summary_cloud_insufficient_scans_and_absent() -> None:
+    body = PlotData(_cloud_ds(np.nan, False, [5.0, 6.0])).summary()._render()
+    assert "insufficient scans (2)" in body
+    assert 'class="warn"' not in body
+    assert "<th>GFS cloud T/L/M/H [%]</th><td>—</td>" in _summary_html()

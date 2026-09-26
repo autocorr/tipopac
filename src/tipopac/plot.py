@@ -1124,6 +1124,10 @@ _PAGE_CSS = """\
   div.scroll { max-height: calc(100vh - 8em); overflow: auto; }
   div.scroll thead th { position: sticky; top: 0; background: #fff; }
   p.note { color: #666; font-size: 0.85em; max-width: 42em; }
+  p.warn {
+    color: #8a5300; background: #fff4e0; border-left: 4px solid #e69500;
+    padding: 0.5em 0.8em; max-width: 48em;
+  }
 """
 
 
@@ -1216,6 +1220,7 @@ class Summary(_HtmlPage):
             ("Selected bands", self._attr("selected_bands")),
             ("Time group", self._group_row_label()),
             ("Fitted PWV", self._fitted_pwv()),
+            ("τ scatter vs model (K/Ka/Q)", self._tau_scatter()),
         )
         meta_html = "\n".join(
             f"  <dt>{escape(label)}</dt><dd>{escape(value)}</dd>"
@@ -1238,7 +1243,7 @@ class Summary(_HtmlPage):
 <dl class="meta">
 {meta_html}
 </dl>
-<h2>Per-scan statistics</h2>
+{self._cloud_warning()}<h2>Per-scan statistics</h2>
 <table class="stats">
   <thead>
     <tr><th>Scan</th>{scan_headers}</tr>
@@ -1247,6 +1252,44 @@ class Summary(_HtmlPage):
 {body_rows}
   </tbody>
 </table>""",
+        )
+
+    def _tau_scatter(self) -> str:
+        """Group τ-residual RMS and mean, or why it is missing."""
+        if "tau_resid_rms" not in self.ds.data_vars:
+            return self._MISSING
+        n = int(np.isfinite(self.ds["tau_resid_frac"].values).sum())
+        rms = float(self.ds["tau_resid_rms"].values[0])
+        if not np.isfinite(rms):
+            return f"insufficient scans ({n})"
+        mean = float(self.ds["tau_resid_mean"].values[0])
+        return f"RMS {rms:.1%}, mean {mean:+.1%} ({n} scans)"
+
+    def _cloud_warning(self) -> str:
+        """Warning banner when the group is flagged as cloud-suspect."""
+        if "cloud_suspect" not in self.ds.data_vars:
+            return ""
+        if not bool(self.ds["cloud_suspect"].values[0]):
+            return ""
+        from tipopac.clouds import KAQ_PWV_MAX_MM, TAU_RESID_RMS_MAX
+
+        reasons = []
+        rms = float(self.ds["tau_resid_rms"].values[0])
+        if rms > TAU_RESID_RMS_MAX:
+            reasons.append(
+                f"scan-to-scan τ scatter {rms:.1%} exceeds {TAU_RESID_RMS_MAX:.0%}"
+            )
+        wet = self.ds["scan"].values[self.ds["pwv_kaq"].values > KAQ_PWV_MAX_MM]
+        if wet.size:
+            reasons.append(
+                f"Ka/Q-implied PWV above {KAQ_PWV_MAX_MM:.0f} mm on scan(s) "
+                + ", ".join(str(int(s)) for s in wet)
+            )
+        return (
+            '<p class="warn">Possible cloud contamination: '
+            + escape("; ".join(reasons))
+            + ". The am model has no cloud liquid or ice; the fitted PWV absorbs"
+            " part of the excess opacity.</p>\n"
         )
 
     # ------------------------------------------------------------------
@@ -1322,8 +1365,43 @@ class Summary(_HtmlPage):
             (pwv_label, pwv_model_strs),
             ("Flag fraction", flag_frac_strs),
             ("Fit success", succ_strs),
+            *self._cloud_rows(len(scans)),
         ]
         return scans, rows
+
+    def _cloud_rows(self, n_scan: int) -> list[tuple[str, list[str]]]:
+        """Per-scan GFS cloud cover, τ excess, and Ka/Q-implied PWV rows."""
+        ds = self.ds
+        missing = [self._MISSING] * n_scan
+        if "cloud_cover" in ds.data_vars:
+            cover = [
+                "/".join(self._fmt(100.0 * v, ".0f") for v in row)
+                for row in ds["cloud_cover"].values
+            ]
+        else:
+            cover = missing
+        resid = (
+            [self._fmt(v, "+.1%") for v in ds["tau_resid_frac"].values]
+            if "tau_resid_frac" in ds.data_vars
+            else missing
+        )
+        from tipopac.atmgrid import DEFAULT_PWV_MAX_MM
+
+        pwv = (
+            [
+                f"≥ {DEFAULT_PWV_MAX_MM:.0f}"
+                if v >= DEFAULT_PWV_MAX_MM - 0.01
+                else self._fmt(v, ".1f")
+                for v in ds["pwv_kaq"].values
+            ]
+            if "pwv_kaq" in ds.data_vars
+            else missing
+        )
+        return [
+            ("GFS cloud T/L/M/H [%]", cover),
+            ("τ excess vs model", resid),
+            ("Ka/Q-implied PWV [mm]", pwv),
+        ]
 
 
 class RunSummary(Summary):
@@ -1377,7 +1455,15 @@ class RunSummary(Summary):
 
     # ------------------------------------------------------------------
     def _group_table(self) -> tuple[list[str], list[list[str]]]:
-        headers = ["Group", "Scans", "UTC start", "UTC end", "Fitted PWV [mm]"]
+        headers = [
+            "Group",
+            "Scans",
+            "UTC start",
+            "UTC end",
+            "Fitted PWV [mm]",
+            "τ scatter RMS",
+            "Cloud",
+        ]
         if "scan_group" not in self.ds.coords:
             return headers, []
 
@@ -1400,6 +1486,13 @@ class RunSummary(Summary):
                     if t_end is not None
                     else self._MISSING,
                     self._group_pwv(k),
+                    self._fmt(float(self.ds["tau_resid_rms"].values[k]), ".1%")
+                    if "tau_resid_rms" in self.ds.data_vars
+                    else self._MISSING,
+                    "suspect"
+                    if "cloud_suspect" in self.ds.data_vars
+                    and bool(self.ds["cloud_suspect"].values[k])
+                    else self._MISSING,
                 ]
             )
         return headers, rows
