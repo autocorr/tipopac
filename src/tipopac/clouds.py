@@ -23,8 +23,8 @@ _log = logging.getLogger(__name__)
 CLOUD_BANDS: tuple[str, ...] = ("K", "Ka", "Q")
 DRY_BANDS: tuple[str, ...] = ("Ka", "Q")
 MIN_SCATTER_SCANS: int = 4
-TAU_RESID_RMS_MAX: float = 0.05
-KAQ_PWV_MAX_MM: float = 40.0
+TAU_RESID_RMS_MAX: float = 0.06
+KAQ_PWV_MAX_MM: float = 30.0
 
 
 def _band_tau(ds: xr.Dataset, bands: tuple[str, ...]) -> tuple[np.ndarray, np.ndarray]:

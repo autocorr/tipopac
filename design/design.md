@@ -650,7 +650,9 @@ or ice, so cloud shows up as excess opacity against the group's `am_tau`.
   grid top.
 - **Verdict.** `cloud_suspect(group)` is set when
   `tau_resid_rms > TAU_RESID_RMS_MAX` or any `pwv_kaq > KAQ_PWV_MAX_MM`.
-  Both thresholds are calibrated on the `THIG0007_wide_CXUKAQ` archive.
+  Both thresholds (6 %, 30 mm) are calibrated on the `THIG0007_wide_CXUKAQ`
+  archive: no clear-sky scan exceeds 30 mm, and 6 % flags few clear-sky
+  groups.
   It feeds nothing back into the fit or the caltables.
 
 ---
