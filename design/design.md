@@ -967,6 +967,10 @@ than broken iframes.
   `anchor.anchor_pwv` matches the empirical Monte-Carlo σ across
   realisations within √(2/(n−1)) — standard test for correct error
   propagation.
+- **Shadow geometry vs CASA.** `shadow.shadow_mask` reproduces the
+  antennas CASA `flagdata(mode='shadow')` flags on the committed
+  D-configuration fixture (`tests/data/shadow_casa_dconfig.json`), at
+  tolerances 0, ±3 and −10 m.
 - Integration test on `data/tip_test.ms` runs both public modes
   end-to-end under forced AFGL climatology, so the slow suite needs no
   network. The three profile-source routes (open-meteo, pre-2021 skip
