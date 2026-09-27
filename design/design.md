@@ -213,6 +213,15 @@ clock, so any antenna with data yields the same axis). A scan with no
 SYSPOWER samples is dropped with a warning — or raises if it was
 explicitly requested — via the shared `_drop_empty_scans` helper.
 
+`build_canonical_dataset` ends with `pointing.despike_encoder`, so both
+readers emit the same pointing. The VLA encoder has isolated single-bit
+errors (jumps of 360°/256 … 360°/8). Per (scan, antenna), a
+`zenith_angle` or unwrapped `azimuth` sample more than 1° from the
+5-sample running median of the detrended series is replaced by linear
+interpolation in `time_utc`. The two samples at each end are tested
+against, and repaired by, a linear extrapolation from the nearest good
+inner samples. The count goes to `attrs["n_encoder_glitches"]`.
+
 Two divergences the parity contract tolerates, because the formats offer
 no equivalent path: the MS takes each scan's SPW set from
 `msmd.spwsforscan`, while the SDM derives it from the SPWs present in a
@@ -356,6 +365,7 @@ Attrs
   cloud_cover_query   : str  (JSON; same fields, for the GFS cloud-cover call; absent when unused)
   spillover_model     : str              (η(ν) model label; absent when the term is off)
   spillover_eta_coef  : list[float]      (η(ν) polynomial coefficients; same)
+  n_encoder_glitches  : int              (pointing samples repaired by the reader despike, §3)
 ```
 
 ### 4.1 Representation choices

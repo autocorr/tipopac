@@ -374,6 +374,13 @@ def test_sdm_ms_parity_azimuth(ds_ms, ds_sdm) -> None:
 
 
 @pytest.mark.slow
+def test_sdm_ms_parity_encoder_glitches(ds_ms, ds_sdm) -> None:
+    """Both readers repair the same two ~1.4 deg encoder bit flips in tip_test."""
+    assert ds_ms.attrs["n_encoder_glitches"] == 2
+    assert ds_sdm.attrs["n_encoder_glitches"] == 2
+
+
+@pytest.mark.slow
 def test_sdm_ms_parity_weather(ds_ms, ds_sdm) -> None:
     """weather_T, weather_P, weather_RH must agree between readers."""
     n_scan = ds_ms.sizes["scan"]

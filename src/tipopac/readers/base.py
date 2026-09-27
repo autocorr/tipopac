@@ -19,6 +19,7 @@ import xarray as xr
 
 from tipopac import schema
 from tipopac.bands import normalize_bands, select_spws_by_band, validate_scan_selection
+from tipopac.pointing import despike_encoder
 
 _log = logging.getLogger(__name__)
 
@@ -232,9 +233,11 @@ def build_canonical_dataset(
 
     The single source of truth for the dataset layout both readers must emit
     (the SDM↔MS parity contract). ``spw_freq``/``spw_bw``/``spw_bands`` are the
-    full per-spw arrays; they are indexed by ``tip_spws`` here.
+    full per-spw arrays; they are indexed by ``tip_spws`` here. Encoder
+    glitches are repaired here (`pointing.despike_encoder`) so both readers
+    emit the same pointing.
     """
-    return xr.Dataset(
+    ds = xr.Dataset(
         data_vars={
             "switched_diff": (
                 ("scan", "antenna", "spw", "polarization", "time"),
@@ -274,3 +277,4 @@ def build_canonical_dataset(
             "observatory": "VLA",
         },
     )
+    return despike_encoder(ds)

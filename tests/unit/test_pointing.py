@@ -1,0 +1,135 @@
+"""Unit tests for `tipopac.pointing.despike_encoder`."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+import xarray as xr
+
+from tipopac.pointing import despike_encoder
+
+BIT_FLIPS = (360 / 256, 360 / 128, 360 / 64, 360 / 8)
+
+
+def _ds(za: np.ndarray, az: np.ndarray, n_pad: int = 0) -> xr.Dataset:
+    n = za.size
+    t = np.concatenate([5.1e9 + np.arange(n, dtype=np.float64), np.full(n_pad, np.nan)])
+    pad = np.full(n_pad, np.nan)
+    return xr.Dataset(
+        {
+            "zenith_angle": (
+                ("scan", "antenna", "time"),
+                np.concatenate([za, pad]).astype(np.float32)[None, None, :],
+            ),
+            "azimuth": (
+                ("scan", "antenna", "time"),
+                np.concatenate([az, pad]).astype(np.float32)[None, None, :],
+            ),
+        },
+        coords={"time_utc": (("scan", "time"), t[None, :])},
+    )
+
+
+def _tip(n: int = 60, rate: float = 0.4) -> np.ndarray:
+    """Zenith-angle ramp that eases in and out at the ends like a real tip."""
+    x = np.arange(n, dtype=np.float64)
+    return 66.0 - rate * x + 0.15 * np.exp(-x / 2.0) - 0.15 * np.exp(-(n - 1 - x) / 2.0)
+
+
+def _za(ds: xr.Dataset) -> np.ndarray:
+    return ds["zenith_angle"].values[0, 0].astype(np.float64)
+
+
+def _az(ds: xr.Dataset) -> np.ndarray:
+    return ds["azimuth"].values[0, 0].astype(np.float64)
+
+
+@pytest.mark.parametrize("rate", [0.4, 0.9])
+def test_clean_tip_is_untouched(rate: float) -> None:
+    za = _tip(rate=rate)
+    az = np.full(za.size, 5.0)
+    ds = despike_encoder(_ds(za, az))
+    np.testing.assert_array_equal(_za(ds), za.astype(np.float32))
+    np.testing.assert_array_equal(_az(ds), az.astype(np.float32))
+    assert ds.attrs["n_encoder_glitches"] == 0
+
+
+@pytest.mark.parametrize("jump", [s * j for j in BIT_FLIPS for s in (1, -1)])
+@pytest.mark.parametrize("where", [0, 1, 2, 30, -3, -2, -1])
+def test_single_glitch_is_repaired_anywhere(jump: float, where: int) -> None:
+    truth = _tip()
+    za = truth.copy()
+    za[where] += jump
+    ds = despike_encoder(_ds(za, np.full(za.size, 5.0)))
+    np.testing.assert_allclose(_za(ds), truth, atol=0.05)
+    assert ds.attrs["n_encoder_glitches"] == 1
+
+
+@pytest.mark.parametrize("where", [(0, 1), (-2, -1), (20, 21)])
+def test_two_adjacent_glitches_are_repaired(where: tuple[int, int]) -> None:
+    truth = _tip()
+    za = truth.copy()
+    za[list(where)] += 45.0
+    ds = despike_encoder(_ds(za, np.full(za.size, 5.0)))
+    np.testing.assert_allclose(_za(ds), truth, atol=0.1)
+    assert ds.attrs["n_encoder_glitches"] == 2
+
+
+def test_end_glitch_is_extrapolated_not_held() -> None:
+    truth = _tip()
+    za = truth.copy()
+    za[-1] = 89.92
+    out = _za(despike_encoder(_ds(za, np.full(za.size, 5.0))))
+    assert abs(out[-1] - truth[-1]) < 0.05
+    assert abs(out[-1] - truth[-2]) > 0.3
+
+
+def test_azimuth_glitch_is_repaired() -> None:
+    za = _tip()
+    truth = np.linspace(4.9, 5.1, za.size)
+    az = truth.copy()
+    az[0] -= 360 / 64
+    az[40] += 360 / 8
+    ds = despike_encoder(_ds(za, az))
+    np.testing.assert_allclose(_az(ds), truth, atol=0.05)
+    assert ds.attrs["n_encoder_glitches"] == 2
+
+
+def test_azimuth_through_north_is_left_alone() -> None:
+    za = _tip()
+    az = np.mod(np.linspace(355.0, 365.0, za.size), 360.0)
+    ds = despike_encoder(_ds(za, az))
+    np.testing.assert_array_equal(_az(ds), az.astype(np.float32))
+    assert ds.attrs["n_encoder_glitches"] == 0
+
+
+def test_azimuth_repair_stays_on_the_raw_branch() -> None:
+    za = _tip()
+    truth = np.mod(np.linspace(355.0, 365.0, za.size), 360.0)
+    az = truth.copy()
+    az[45] += 360 / 128
+    out = _az(despike_encoder(_ds(za, az)))
+    np.testing.assert_allclose(out, truth, atol=0.05)
+
+
+def test_nan_pad_and_missing_pointing_are_untouched() -> None:
+    truth = _tip()
+    za = truth.copy()
+    za[-1] += 45.0
+    ds = _ds(za, np.full(za.size, 5.0), n_pad=7)
+    ds = xr.concat([ds, ds], dim="antenna")
+    ds["zenith_angle"].values[0, 1] = np.nan
+    ds["azimuth"].values[0, 1] = np.nan
+    ds = despike_encoder(ds)
+    assert np.isnan(ds["zenith_angle"].values[0, 0, -7:]).all()
+    assert np.isnan(ds["zenith_angle"].values[0, 1]).all()
+    assert np.isnan(ds["azimuth"].values[0, 1]).all()
+    np.testing.assert_allclose(_za(ds)[: truth.size], truth, atol=0.05)
+    assert ds.attrs["n_encoder_glitches"] == 1
+
+
+def test_short_scan_is_skipped() -> None:
+    za = np.array([60.0, 59.6, 105.0, 58.8])
+    ds = despike_encoder(_ds(za, np.full(za.size, 5.0)))
+    np.testing.assert_array_equal(_za(ds), za.astype(np.float32))
+    assert ds.attrs["n_encoder_glitches"] == 0
