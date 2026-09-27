@@ -43,6 +43,8 @@ tipping-scan data, without requiring a CASA runtime.
   closed-form Tcal scale pinned to that anchor (§6.1). am is run
   **once per analysis** (during grid build), never inside the
   per-sample fit loop.
+- Shadowed samples are flagged geometrically from the encoder pointing
+  (§8); v2.6 applied no shadow flags to switched power.
 - Modern Python: `pyproject.toml` with `uv`, type hints, `ty` for
   type-checking, `ruff` for lint/format, `pytest` for tests.
 
@@ -64,6 +66,8 @@ result: Result = tipopac(
     mode="independent_tau",                          # | "independent_tau_solve" (legacy)
     flags_online=True,
     flags_file=None,
+    flags_shadow=True,                               # geometric antenna shadowing (§8)
+    shadow_tolerance=0.0,                            # m, CASA sign: > 0 allows overlap
     atm_profile_source="open-meteo",                 # | "afgl"
     afgl_climatology="auto",                         # | "midlatitude_summer" | ...
     group_duration_s=7200.0,                         # Stage-B time grouping; None = one group
@@ -79,7 +83,7 @@ result: Result = tipopac(
 from tipopac import TippingAnalysis
 
 ta = TippingAnalysis.from_path("data/tip_test.ms", scans=None, bands=None)
-ta.apply_flags(online=True, file=None)
+ta.apply_flags(online=True, file=None, shadow=True, shadow_tolerance=0.0)
 ta.fetch_atm_profile(source="open-meteo")
 ta.build_atm_grids()
 ta.fit(mode="independent_tau")
@@ -139,7 +143,8 @@ Each `TippingAnalysis` method mutates `self._ds` in place:
   apply scan and band selection at read time, build dataset, validate
   against §4 schema. Defaults: every DO_SKYDIP scan, only high-
   frequency receivers (`Ku, K, Ka, Q`).
-- `apply_flags(online, file)` — populate `ds["flag"]`.
+- `apply_flags(online, file, shadow, shadow_tolerance)` — populate
+  `ds["flag"]` (§8).
 - `fetch_atm_profile(source, afgl_climatology)` — attach atmospheric
   profile to `ds` (§7.1). Idempotent.
 - `build_atm_grids(pwv_step_mm, freq_step_Hz, n_workers)` — precompute
@@ -311,7 +316,7 @@ Flag bits (schema.FlagBit; CF flag_masks/flag_meanings on the NetCDF var)
   1  no_data    reader: no SYSPOWER row, or the NaN pad
   2  online     MS FLAG_CMD / SDM Flag.xml
   4  user       user flag file
-  8  shadow     reserved for geometric antenna shadowing
+  8  shadow     geometric antenna shadowing (§8)
 
 Data variables — fit results (filled by fit.py)
   Tsys          (scan, antenna, spw, polarization, time)   float32   K
@@ -366,6 +371,7 @@ Attrs
   spillover_model     : str              (η(ν) model label; absent when the term is off)
   spillover_eta_coef  : list[float]      (η(ν) polynomial coefficients; same)
   n_encoder_glitches  : int              (pointing samples repaired by the reader despike, §3)
+  shadow_tolerance_m  : float            (tolerance of the shadow flagging, §8; absent when off)
 ```
 
 ### 4.1 Representation choices
@@ -805,7 +811,8 @@ Stage B's PWV fit — there is no second am run downstream.
 ## 8. Flagging
 
 A single entry point: `flags.apply(ds, online: bool, file: Path |
-None) -> None` updates `ds["flag"]` in place.
+None, shadow: bool = True, shadow_tolerance: float = 0.0)` updates
+`ds["flag"]` in place.
 
 - **Online flags.** Rows whose `REASON` is **not** in
   `{ANTENNA_NOT_ON_SOURCE, SHADOW, CLIP_ZERO_ALL}` — the v2.6
@@ -818,10 +825,21 @@ None) -> None` updates `ds["flag"]` in place.
   the same commands. `spectralWindowId` / `polarizationType` are
   ignored even when present — `importasdm` drops them, so honouring
   them would break MS/SDM equivalence.
-- **Shadowing is not flagged**, from either reader. `flagdata` writes
-  MAIN`.FLAG`; switched power lives in `SYSPOWER`, which has no flag
-  column. The `SHADOW` / `CLIP_ZERO_ALL` `FLAG_CMD` rows are mode
-  directives with no timerange, not per-integration flags.
+- **Shadowing.** Geometric, from `antenna_position`, `dish_diameter`
+  and the per-sample encoder `azimuth` / `zenith_angle`, applied last.
+  `shadow.py` ports CASA's `FlagAgentShadow::decideBaselineShadow` to
+  the victim frame: antenna *i* is shadowed when a dish *j* is in front
+  of it along *i*'s line of sight and closer across it than
+  `(D_i + D_j)/2 − shadow_tolerance`. This is CASA's test when all
+  dishes point the same way, with CASA's tolerance sign. CASA's own
+  `flagdata` cannot be used: it writes MAIN`.FLAG` only (`SYSPOWER`
+  has no flag column), and it projects on the FIELD phase centre, which
+  for tips is the az/el end point mislabelled J2000. Every ANTENNA row
+  is a blocker, including dishes without switched power or pointing.
+  The default tolerance is 0 because even a small blocked area raises
+  Tsys measurably. The `SHADOW` / `CLIP_ZERO_ALL` `FLAG_CMD` rows are
+  mode directives with no timerange, not per-integration flags, so they
+  stay excluded.
 - **User file.** Lines of the form
   `antenna='ea05' spw='7' timerange='YYYY/MM/DD/HH:MM:SS~YYYY/MM/DD/HH:MM:SS'`.
   Same field regexes as the online path, plus one for `spw`. `*`,
@@ -835,7 +853,9 @@ None) -> None` updates `ds["flag"]` in place.
   accumulate it at `(scan, antenna, time)` and broadcast once per
   batch rather than once per command; user-file flags broadcast per
   command, since they may select an spw. Each source ORs its own bit
-  (`ONLINE`, `USER`) into `ds["flag"]`, so a cell keeps every reason.
+  (`ONLINE`, `USER`, `SHADOW`) into `ds["flag"]`, so a cell keeps every
+  reason. The shadow mask is `(scan, antenna, time)` and broadcasts the
+  same way; `attrs["shadow_tolerance_m"]` records the tolerance used.
 
 ---
 

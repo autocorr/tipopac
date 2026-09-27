@@ -118,6 +118,23 @@ its own gain, and dropping it would mis-scale $\sigma$ and trip outlier
 rejection on most samples. A pedagogical derivation lives in
 `design/sigma_tsys_derivation.md`.
 
+### Antenna shadowing
+
+At low elevation a nearby dish can block part of an antenna's aperture.
+The blocked part sees the warm back of the other dish instead of the sky,
+so $T_\mathrm{sys}$ rises and the tipping curve is biased. In the compact
+D and C configurations, tips toward the north arm are often shadowed.
+
+tipopac uses the CASA `flagdata(mode='shadow')` disc test, with the
+per-sample encoder azimuth and elevation of each antenna. Antenna $i$ is
+shadowed when another dish $j$ is in front of it along its line of sight
+and the projected separation is less than $(D_i + D_j)/2 - t$, where $D$
+is the dish diameter and $t$ is `shadow_tolerance`. The data show a
+$T_\mathrm{sys}$ excess of about 25–35 K per unit of blocked aperture
+fraction, so even a small overlap is significant. For this reason the
+default tolerance is $t = 0$. Shadowed samples get the `SHADOW` flag bit
+and do not go into the fit.
+
 ## Stage A — zenith opacity fit
 
 Stage A fits the tipping curve directly to the data with
@@ -266,7 +283,8 @@ $\tau_z(\nu)$, and Stage C reuses the curve Stage B already wrote.
 Every reader (MS or SDM) produces one `xarray.Dataset` with dimensions
 `scan, antenna, spw, polarization (R, L), time`, plus profile/frequency
 axes. The `time` axis is **per-scan-local and NaN-padded** (no MultiIndex);
-a `flag` array masks the padding and bad data, so flag-respecting
+a `flag` reason bitmask (no data, online, user, shadow) masks the
+padding and bad data, so flag-respecting
 reductions must go through `tipopac.schema.apply_flags(ds, var)`. Variable
 groups cover reader inputs (switched power, zenith angle, Tcal, weather),
 fit results ($T_\mathrm{sys}$, $\sigma_{T_\mathrm{sys}}$, `tau_zenith`,

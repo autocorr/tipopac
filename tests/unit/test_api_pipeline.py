@@ -111,6 +111,8 @@ def test_tipopac_forwards_every_argument_to_its_stage(
         mode="independent_tau_solve",
         flags_online=False,
         flags_file=flag_file,
+        flags_shadow=False,
+        shadow_tolerance=-2.5,
         atm_profile_source="afgl",
         afgl_climatology="midlatitude_winter",
         spillover_model=False,
@@ -128,7 +130,12 @@ def test_tipopac_forwards_every_argument_to_its_stage(
         "scans": [3, 5],
         "bands": ["K"],
     }
-    assert by_name["apply_flags"] == {"online": False, "file": flag_file}
+    assert by_name["apply_flags"] == {
+        "online": False,
+        "file": flag_file,
+        "shadow": False,
+        "shadow_tolerance": -2.5,
+    }
     assert by_name["fetch_atm_profile"] == {
         "source": "afgl",
         "afgl_climatology": "midlatitude_winter",

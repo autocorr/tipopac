@@ -803,3 +803,64 @@ def test_online_and_user_flags_compose_as_bits() -> None:
     assert flag[8] == schema.FlagBit.USER
     assert flag[9] == 0
     assert not (ds["flag"].values[0, 1] != 0).any()
+
+
+def _shadow_ds() -> xr.Dataset:
+    """ea01 sits 35 m south of ea05; both look north, low for t<6 and high after."""
+    from tipopac.shadow import _enu_basis
+
+    ds = _make_flag_ds()
+    ref = np.array([-1601185.4, -5041977.5, 3554875.9])
+    enu = np.array([[0.0, -17.5, 0.0], [0.0, 17.5, 0.0]])
+    ds["antenna_position"] = (("antenna", "xyz"), ref + enu @ _enu_basis(ref))
+    ds["azimuth"].values[:] = 0.0
+    ds["zenith_angle"].values[..., :6] = 80.0
+    ds["zenith_angle"].values[..., 6:] = 30.0
+    return ds
+
+
+def test_shadow_sets_only_the_shadow_bit_on_the_blocked_antenna() -> None:
+    ds = apply(_shadow_ds(), online=False, file=None)
+    flag = ds["flag"].values
+    assert (flag[0, 0, :, :, :6] == schema.FlagBit.SHADOW).all()
+    assert not flag[0, 0, :, :, 6:].any()
+    assert not flag[0, 1].any()
+    assert ds.attrs["shadow_tolerance_m"] == 0.0
+
+
+def test_shadow_composes_with_online_flags() -> None:
+    ds = _shadow_ds()
+    _apply_intervals(ds, [("ea01", 4.0, 8.0)])
+    apply(ds, online=False, file=None)
+    flag = ds["flag"].values[0, 0, 0, 0]
+    assert flag[2] == schema.FlagBit.SHADOW
+    assert flag[5] == schema.FlagBit.ONLINE | schema.FlagBit.SHADOW
+    assert flag[7] == schema.FlagBit.ONLINE
+    assert flag[9] == 0
+
+
+def test_shadow_off_or_tolerant_sets_nothing() -> None:
+    assert not apply(_shadow_ds(), online=False, file=None, shadow=False)[
+        "flag"
+    ].values.any()
+    ds = apply(_shadow_ds(), online=False, file=None, shadow_tolerance=20.0)
+    assert not ds["flag"].values.any()
+    assert ds.attrs["shadow_tolerance_m"] == 20.0
+
+
+def test_shadow_leaves_the_pad_as_no_data() -> None:
+    ds = _shadow_ds()
+    ds["time_utc"].values[0, -3:] = np.nan
+    ds["zenith_angle"].values[..., -3:] = np.nan
+    ds["azimuth"].values[..., -3:] = np.nan
+    ds["flag"].values[..., -3:] = schema.FlagBit.NO_DATA
+    flag = apply(ds, online=False, file=None)["flag"].values
+    assert (flag[..., -3:] == schema.FlagBit.NO_DATA).all()
+
+
+def test_factory_datasets_have_no_shadowing() -> None:
+    from tests.factories import make_fitted_dataset, make_tipping_dataset
+
+    for ds in (make_tipping_dataset(), make_fitted_dataset()):
+        ds = apply(ds, online=False, file=None)
+        assert not (ds["flag"].values & schema.FlagBit.SHADOW).any()

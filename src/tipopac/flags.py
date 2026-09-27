@@ -1,6 +1,7 @@
-"""Online and user-file flag application for tipopac (design.md §8).
+"""Online, user-file and shadow flag application for tipopac (design.md §8).
 
-Public entry point: `apply(ds, online, file)` — updates ds['flag'] in-place.
+Public entry point: `apply(ds, online, file, shadow, shadow_tolerance)` —
+updates ds['flag'] in-place, each source OR-ing its own `FlagBit`.
 
 Application uses a single interval-overlap expression per flag command:
     (time_utc >= t_start) & (time_utc <= t_end)
@@ -29,7 +30,9 @@ import numpy as np
 import xarray as xr
 
 from tipopac._casa import import_casatools
+from tipopac.defaults import DEFAULT_SHADOW_TOLERANCE_M
 from tipopac.schema import FlagBit
+from tipopac.shadow import flag_mask
 
 __all__ = ["apply"]
 
@@ -217,12 +220,20 @@ def _warn_global(commands: Sequence[tuple[str, float, float]]) -> None:
         )
 
 
-def apply(ds: xr.Dataset, online: bool, file: Path | None) -> xr.Dataset:
-    """Apply online and user-file flags into ds['flag'] in-place.
+def apply(
+    ds: xr.Dataset,
+    online: bool,
+    file: Path | None,
+    shadow: bool = True,
+    shadow_tolerance: float = DEFAULT_SHADOW_TOLERANCE_M,
+) -> xr.Dataset:
+    """Apply online, user-file and shadow flags into ds['flag'] in-place.
 
     online=True reads FLAG_CMD from an MS, or Flag.xml from an SDM, at
     ds.attrs['source_path'].
     file, if given, is a path to a text file with one flag command per line.
+    shadow=True ORs the geometric shadow mask (`shadow.flag_mask`) in last,
+    with shadow_tolerance in metres.
     Returns ds (same object, flag variable updated).
     """
     if online:
@@ -237,7 +248,24 @@ def apply(ds: xr.Dataset, online: bool, file: Path | None) -> xr.Dataset:
     if file is not None:
         _apply_user_flags(ds, Path(file))
 
+    if shadow:
+        _apply_shadow_flags(ds, shadow_tolerance)
+
     return ds
+
+
+def _apply_shadow_flags(ds: xr.Dataset, tolerance: float) -> None:
+    mask = flag_mask(ds, tolerance)
+    _or_bit(ds, mask, FlagBit.SHADOW)
+    ds.attrs["shadow_tolerance_m"] = float(tolerance)
+    n = int(mask.sum())
+    if n:
+        names = mask["antenna"].values[mask.any(dim=("scan", "time")).values]
+        _log.info(
+            "Shadow-flagged %d (scan, antenna, time) samples on %s",
+            n,
+            ", ".join(str(a) for a in names),
+        )
 
 
 def _apply_online_flags_ms(ds: xr.Dataset, source_path: str) -> None:

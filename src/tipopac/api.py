@@ -23,6 +23,7 @@ from tipopac.atmgrid import (
 from tipopac.defaults import (
     DEFAULT_GROUP_DURATION_S,
     DEFAULT_MIN_AIRMASS_SPAN,
+    DEFAULT_SHADOW_TOLERANCE_M,
     DEFAULT_SPILLOVER_MODEL,
 )
 from tipopac.readers import detect_reader as _detect_reader
@@ -189,6 +190,8 @@ def tipopac(
     mode: str = "independent_tau",
     flags_online: bool = True,
     flags_file: str | Path | None = None,
+    flags_shadow: bool = True,
+    shadow_tolerance: float = DEFAULT_SHADOW_TOLERANCE_M,
     atm_profile_source: str = "open-meteo",
     afgl_climatology: str = "auto",
     spillover_model: bool = DEFAULT_SPILLOVER_MODEL,
@@ -229,6 +232,14 @@ def tipopac(
         Apply online flags (MS ``FLAG_CMD`` / SDM ``Flag.xml``).
     flags_file:
         Path to a user flag file (one ``antenna/spw/timerange`` line per row).
+    flags_shadow:
+        Flag samples where another dish blocks an antenna's line of sight,
+        from the antenna positions, dish diameters and per-sample encoder
+        pointing. Default ``True``.
+    shadow_tolerance:
+        Shadow tolerance in metres, with CASA ``flagdata`` semantics: a
+        positive value allows that much aperture overlap, a negative value
+        enlarges the exclusion. Default ``0.0``.
     atm_profile_source:
         ``"open-meteo"`` (default) or ``"afgl"``. Drives the single
         [`TippingAnalysis.fetch_atm_profile`][tipopac.TippingAnalysis.fetch_atm_profile]
@@ -282,7 +293,10 @@ def tipopac(
 
     ta = TippingAnalysis.from_path(path, scans=scans, bands=bands)
     ta.apply_flags(
-        online=flags_online, file=None if flags_file is None else Path(flags_file)
+        online=flags_online,
+        file=None if flags_file is None else Path(flags_file),
+        shadow=flags_shadow,
+        shadow_tolerance=shadow_tolerance,
     )
     ta.fetch_atm_profile(
         source=atm_profile_source,
@@ -344,15 +358,24 @@ class TippingAnalysis:
         *,
         online: bool = True,
         file: Path | None = None,
+        shadow: bool = True,
+        shadow_tolerance: float = DEFAULT_SHADOW_TOLERANCE_M,
     ) -> None:
         """Flag samples in place, before any profile fetch or fit.
 
-        `online` and `file` select as the like-named `flags_online` and
-        `flags_file` parameters of [`tipopac`][tipopac.tipopac] do.
+        `online`, `file`, `shadow` and `shadow_tolerance` select as the
+        `flags_online`, `flags_file`, `flags_shadow` and `shadow_tolerance`
+        parameters of [`tipopac`][tipopac.tipopac] do.
         """
         from tipopac import flags
 
-        self._ds = flags.apply(self._ds, online=online, file=file)
+        self._ds = flags.apply(
+            self._ds,
+            online=online,
+            file=file,
+            shadow=shadow,
+            shadow_tolerance=shadow_tolerance,
+        )
 
     def fetch_atm_profile(
         self,

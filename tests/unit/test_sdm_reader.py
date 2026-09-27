@@ -474,3 +474,32 @@ def test_sdm_online_flags_change_flag_array(ds_sdm) -> None:
 
     assert delta > 0, "online flags set no cells"
     assert 0.5 < delta / 17856 < 2.0, f"delta {delta} far from the MS's 17856"
+
+
+@pytest.mark.slow
+def test_sdm_ms_parity_shadow_mask(ds_ms, ds_sdm) -> None:
+    """No shadowing on tip_test's A pads; on D pads both readers agree sample by sample."""
+    import json
+
+    from tipopac.shadow import flag_mask
+
+    assert not flag_mask(ds_ms).values.any()
+    assert not flag_mask(ds_sdm).values.any()
+
+    fx = json.loads(
+        (Path(__file__).parents[1] / "data" / "shadow_casa_dconfig.json").read_text()
+    )
+    d_pads = dict(zip(fx["antenna"], fx["antenna_position"], strict=True))
+    masks = []
+    for ds in (ds_ms, ds_sdm):
+        pos = np.array([d_pads[str(a)] for a in ds["antenna"].values])
+        moved = ds.assign_coords(antenna_position=(("antenna", "xyz"), pos))
+        masks.append(flag_mask(moved).values)
+
+    utc_ms, utc_sdm = ds_ms["time_utc"].values, ds_sdm["time_utc"].values
+    n_shadowed = 0
+    for i in range(ds_ms.sizes["scan"]):
+        jj_ms, jj_sdm = _common_time_indices(utc_ms[i], utc_sdm[i])
+        np.testing.assert_array_equal(masks[0][i][:, jj_ms], masks[1][i][:, jj_sdm])
+        n_shadowed += int(masks[0][i][:, jj_ms].sum())
+    assert n_shadowed > 0

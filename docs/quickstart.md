@@ -61,6 +61,7 @@ print(ds["tau_zenith"], ds["pwv"], ds["tcal_fit"])
 | `mode` | The fit mode. Defaults to `"independent_tau"`, the three-stage pipeline described in [Theory](theory.md); see the [API reference](api.md) for the alternative. |
 | `flags_online` | Apply online flags (MS `FLAG_CMD` / SDM `Flag.xml`). Default `True`. |
 | `flags_file` | Path to a user flag file (`antenna/spw/timerange` per line). |
+| `flags_shadow` / `shadow_tolerance` | Flag samples where another dish blocks the antenna (default `True`). The tolerance is in metres, with CASA sign: positive allows overlap. Default `0.0`. |
 | `atm_profile_source` | `"open-meteo"` (default, one HTTP call) or `"afgl"` (offline). |
 | `afgl_climatology` | Which AFGL profile the `"afgl"` source (or an Open-Meteo fallback) uses. Default `"auto"` picks summer/winter from the observation month. |
 | `spillover_model` | Model instrumental ground pickup inside the Stage-A fit. Default `True`. |
@@ -90,8 +91,10 @@ ta.write_outputs("run")                      # or ta.plot(...) / ta.weblog(...)
 ```
 
 The order is fixed: `from_path` → `apply_flags` → `fetch_atm_profile` →
-`build_atm_grids` → `fit`. `build_atm_grids` will call `fetch_atm_profile`
-with defaults if you skipped it, and `fit` will build grids if needed —
+`build_atm_grids` → `fit`. `apply_flags` applies the online, user-file and
+shadow flags; each one sets its own bit in `ds["flag"]`.
+`build_atm_grids` will call `fetch_atm_profile` with defaults if you
+skipped it, and `fit` will build grids if needed —
 but calling them explicitly lets you choose the profile source and inspect
 intermediate state.
 
