@@ -55,6 +55,10 @@ def _make_flag_ds(n_time: int = 11) -> xr.Dataset:
                 ("scan", "antenna", "time"),
                 np.full((n_scan, n_ant, n_time), 45.0, dtype=np.float32),
             ),
+            "azimuth": (
+                ("scan", "antenna", "time"),
+                np.full((n_scan, n_ant, n_time), 5.0, dtype=np.float32),
+            ),
             "tcal_ref": (
                 ("antenna", "spw", "polarization"),
                 np.ones((n_ant, n_spw, n_pol), dtype=np.float32),
@@ -85,6 +89,7 @@ def _make_flag_ds(n_time: int = 11) -> xr.Dataset:
             "frequency": (("spw",), np.array([5e9, 15e9, 30e9])),
             "bandwidth": (("spw",), np.array([2e9, 2e9, 2e9])),
             "antenna_position": (("antenna", "xyz"), np.zeros((2, 3))),
+            "dish_diameter": (("antenna",), np.full(2, 25.0)),
             "scan_time_start": (("scan",), np.array([0.0])),
             "scan_time_end": (("scan",), np.array([float(n_time - 1)])),
             "time_utc": (("scan", "time"), t[np.newaxis, :]),

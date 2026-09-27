@@ -74,6 +74,7 @@ def _make_synth_ds(
                 switched_sum,
             ),
             "zenith_angle": (("scan", "antenna", "time"), zenith_arr),
+            "azimuth": (("scan", "antenna", "time"), np.full_like(zenith_arr, 5.0)),
             "tcal_ref": (
                 ("antenna", "spw", "polarization"),
                 np.full((n_ant, n_spw, 2), tcal, dtype=np.float32),
@@ -111,6 +112,7 @@ def _make_synth_ds(
                 ("antenna", "xyz"),
                 np.zeros((n_ant, 3), dtype=np.float64),
             ),
+            "dish_diameter": (("antenna",), np.full(n_ant, 25.0)),
             "scan_time_start": (("scan",), np.array([0.0])),
             "scan_time_end": (("scan",), np.array([90.0])),
             "time_utc": (

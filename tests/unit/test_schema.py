@@ -53,6 +53,10 @@ def make_minimal_ds(
             ("scan", "antenna", "time"),
             rng.uniform(20.0, 70.0, (n_scans, n_ant, n_time)).astype(np.float32),
         ),
+        "azimuth": (
+            ("scan", "antenna", "time"),
+            np.full((n_scans, n_ant, n_time), 5.0, dtype=np.float32),
+        ),
         "tcal_ref": (
             ("antenna", "spw", "polarization"),
             np.ones((n_ant, n_spw, n_pol), dtype=np.float32),
@@ -92,6 +96,7 @@ def make_minimal_ds(
             ("antenna", "xyz"),
             np.zeros((n_ant, 3), dtype=np.float64),
         ),
+        "dish_diameter": (("antenna",), np.full(n_ant, 25.0)),
         "scan_time_start": (
             ("scan",),
             np.arange(n_scans, dtype=np.float64) * 3600.0,

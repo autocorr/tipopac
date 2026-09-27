@@ -281,3 +281,13 @@ def test_ms_reader_sets_provenance_attrs(ds_ms) -> None:
     assert ds2.attrs["bands_requested"] == ["K"]
     assert ds2.attrs["selected_bands"] == ["K"]
     assert ds2.attrs["selected_scans"] == [first]
+
+
+@pytest.mark.slow
+def test_ms_reader_azimuth_and_dish_diameter(ds_ms) -> None:
+    """Every VLA dish is 25 m; azimuth is present wherever zenith_angle is."""
+    np.testing.assert_array_equal(ds_ms.coords["dish_diameter"].values, 25.0)
+    za = ds_ms["zenith_angle"].values
+    az = ds_ms["azimuth"].values
+    np.testing.assert_array_equal(np.isfinite(az), np.isfinite(za))
+    assert np.isfinite(az).any()

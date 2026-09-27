@@ -113,6 +113,7 @@ def make_tipping_dataset(
                 switched_sum,
             ),
             "zenith_angle": (("scan", "antenna", "time"), zenith_arr),
+            "azimuth": (("scan", "antenna", "time"), np.full_like(zenith_arr, 5.0)),
             "tcal_ref": (
                 ("antenna", "spw", "polarization"),
                 np.full((n_ant, n_spw, 2), tcal, dtype=np.float32),
@@ -151,6 +152,7 @@ def make_tipping_dataset(
                 ("antenna", "xyz"),
                 np.zeros((n_ant, 3), dtype=np.float64),
             ),
+            "dish_diameter": (("antenna",), np.full(n_ant, 25.0)),
             "scan_time_start": (
                 ("scan",),
                 np.arange(n_scan, dtype=np.float64) * 120.0,
@@ -229,6 +231,7 @@ def make_fitted_dataset(
             np.full((n_scan, n_ant, n_spw, 2, n_time), 2.0, dtype=np.float32),
         ),
         "zenith_angle": (("scan", "antenna", "time"), za_arr),
+        "azimuth": (("scan", "antenna", "time"), np.full_like(za_arr, 5.0)),
         "tcal_ref": (("antenna", "spw", "polarization"), tcal_ref),
         "weather_T": (
             ("scan", "time"),
@@ -331,6 +334,7 @@ def make_fitted_dataset(
             ("antenna", "xyz"),
             np.zeros((n_ant, 3), dtype=np.float64),
         ),
+        "dish_diameter": (("antenna",), np.full(n_ant, 25.0)),
         "scan_time_start": (
             ("scan",),
             np.linspace(

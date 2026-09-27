@@ -216,6 +216,11 @@ def test_sdm_ms_parity_coords(ds_ms, ds_sdm) -> None:
         atol=1.0,  # sub-metre agreement expected from same station list
         err_msg="antenna_position mismatch",
     )
+    np.testing.assert_array_equal(
+        ds_ms.coords["dish_diameter"].values,
+        ds_sdm.coords["dish_diameter"].values,
+        err_msg="dish_diameter mismatch",
+    )
 
 
 def _common_time_indices(
@@ -344,6 +349,28 @@ def test_sdm_ms_parity_zenith_angle(ds_ms, ds_sdm) -> None:
             atol=0.1,
             err_msg=f"zenith_angle diverges at scan index {i}",
         )
+
+
+@pytest.mark.slow
+def test_sdm_ms_parity_azimuth(ds_ms, ds_sdm) -> None:
+    """azimuth must agree between MS and SDM readers to within 0.1 deg, mod 360."""
+    utc_ms = ds_ms["time_utc"].values
+    utc_sdm = ds_sdm["time_utc"].values
+    ms_az = ds_ms["azimuth"].values
+    sdm_az = ds_sdm["azimuth"].values
+
+    n_checked = 0
+    for i in range(ds_ms.sizes["scan"]):
+        jj_ms, jj_sdm = _common_time_indices(utc_ms[i], utc_sdm[i])
+        if len(jj_ms) == 0:
+            continue
+        ms_v = ms_az[i, :, jj_ms].astype(np.float64)
+        sdm_v = sdm_az[i, :, jj_sdm].astype(np.float64)
+        valid = np.isfinite(ms_v) & np.isfinite(sdm_v)
+        delta = np.rad2deg(np.angle(np.exp(1j * np.deg2rad(ms_v - sdm_v))))
+        assert np.all(np.abs(delta[valid]) < 0.1), f"azimuth diverges at scan index {i}"
+        n_checked += int(valid.sum())
+    assert n_checked > 0
 
 
 @pytest.mark.slow

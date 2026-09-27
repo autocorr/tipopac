@@ -231,12 +231,13 @@ contract.
 | `ANTENNA.NAME`                                            | `Antenna.xml`              | `sdm['Antenna'][i].name`                                            |
 | `ANTENNA.POSITION`                                        | `Station.xml`              | `station.position`, ITRF metres, via each antenna's `stationId`      |
 | `SPECTRAL_WINDOW.REF_FREQUENCY/TOTAL_BANDWIDTH/NAME`      | `SpectralWindow.xml`       | `sdm['SpectralWindow'][spw_id]`; `NAME`/`<name>` carries the band label |
-| `POINTING.TIME/ENCODER`                                   | `Pointing.xml`             | `_fastbin.unpack_pointing`, sdmpy fallback                          |
+| `ANTENNA.DISH_DIAMETER`                                   | `Antenna.xml`              | `dishDiameter`, metres                                              |
+| `POINTING.TIME/ENCODER`                                   | `Pointing.xml`             | `_fastbin.unpack_pointing`, sdmpy fallback; encoder AZELGEO az and el |
 | `SYSPOWER.TIME/SWITCHED_DIFF/SWITCHED_SUM`                | `SysPower.xml`             | `_fastbin.unpack_syspower`, sdmpy fallback                          |
 | `SYSPOWER.INTERVAL` (when present)                        | `SysPower.xml`             | first of `interval`/`duration`/`integrationTime` present, ns         |
 | `CALDEVICE.NOISE_CAL/ANTENNA_ID/SPECTRAL_WINDOW_ID`       | `CalDevice.xml`            | iterate rows; row key `(antennaId, feedId, spectralWindowId)`; load 0 = noise tube; R = col 3, L = col 3+ncols |
 | `ANTENNA.STATION` (caltable only)                         | `Station.xml`              | `station.name` via each antenna's `stationId`                        |
-| `ANTENNA.OFFSET/DISH_DIAMETER` (caltable only)            | `Antenna.xml`              | `offset` (`'1 3 X Y Z'`), `dishDiameter`                             |
+| `ANTENNA.OFFSET` (caltable only)                          | `Antenna.xml`              | `offset` (`'1 3 X Y Z'`)                                             |
 | `OBSERVATION.TELESCOPE_NAME` (caltable only)              | `ExecBlock.xml`            | `telescopeName`; falls back to `attrs["observatory"]`                |
 | `WEATHER.TIME/TEMPERATURE/REL_HUMIDITY/PRESSURE`          | `Weather.xml`              | iterate rows; `Station_0` only                                      |
 | `WEATHER.TEMPERATURE_FLAG` (when present)                 | —                          | MS-only; flagged rows become NaN                                    |
@@ -275,6 +276,7 @@ Coords
   bandwidth(spw)                   Hz             spw total bandwidth
   band(spw)                        str (U4)       VLA receiver band label ("Ku","K","Ka","Q","X","C","S","L","P","4")
   antenna_position(antenna, xyz)   m              ITRF X, Y, Z
+  dish_diameter(antenna)           m              ANTENNA.DISH_DIAMETER / Antenna dishDiameter
   scan_time_start(scan)            s              UTC MJD-seconds
   scan_time_end(scan)              s              UTC MJD-seconds
   group(group)                     int32          Stage-B time group index (post-fit)
@@ -288,6 +290,7 @@ Data variables — inputs (filled by readers)
   switched_diff (scan, antenna, spw, polarization, time)   float32
   switched_sum  (scan, antenna, spw, polarization, time)   float32
   zenith_angle  (scan, antenna, time)                      float32   deg
+  azimuth       (scan, antenna, time)                      float32   deg raw AZELGEO encoder; the VLA wrap lets it exceed 360
   tcal_ref      (antenna, spw, polarization)               float32   K   (CALDEVICE row 0)
   weather_T     (scan, time)                               float32   K   surface kinetic T
   weather_P     (scan, time)                               float32   Pa

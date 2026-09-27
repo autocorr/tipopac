@@ -72,6 +72,10 @@ def _make_fitted_ds(
                 ("scan", "antenna", "time"),
                 np.full((n_scan, n_ant, n_time), 45.0, dtype=np.float32),
             ),
+            "azimuth": (
+                ("scan", "antenna", "time"),
+                np.full((n_scan, n_ant, n_time), 5.0, dtype=np.float32),
+            ),
             "tcal_ref": (
                 ("antenna", "spw", "polarization"),
                 np.full((n_ant, n_spw, 2), 5.0, dtype=np.float32),
@@ -116,6 +120,7 @@ def _make_fitted_ds(
                 ("antenna", "xyz"),
                 np.zeros((n_ant, 3), dtype=np.float64),
             ),
+            "dish_diameter": (("antenna",), np.full(n_ant, 25.0)),
             # MJD seconds for 2024-01-15T12:00:00 UTC (~5.13e9)
             "scan_time_start": (
                 ("scan",),

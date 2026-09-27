@@ -98,7 +98,7 @@ class MSReader:
     def read(self) -> xr.Dataset:
         path = self._path
 
-        ant_names, ant_positions = _read_antenna(path)
+        ant_names, ant_positions, dish_diameter = _read_antenna(path)
         spw_freq, spw_bw, spw_bands = _read_spectral_window(path)
         scan_ids, scan_spws, scan_t_start, scan_t_end = _read_scan_meta(path)
 
@@ -114,13 +114,14 @@ class MSReader:
         spw_to_idx = {s: i for i, s in enumerate(tip_spws)}
 
         tcal_ref = _read_caldevice(path, len(ant_names), tip_spws, spw_to_idx)
-        point_t, point_za = _read_pointing(path, len(ant_names))
+        point_t, point_za, point_az = _read_pointing(path, len(ant_names))
         wx_t, wx_T, wx_P, wx_RH = _read_weather(path)
 
         ds = _build_dataset(
             path=path,
             ant_names=ant_names,
             ant_positions=ant_positions,
+            dish_diameter=dish_diameter,
             spw_freq=spw_freq,
             spw_bw=spw_bw,
             spw_bands=spw_bands,
@@ -133,6 +134,7 @@ class MSReader:
             tcal_ref=tcal_ref,
             point_t=point_t,
             point_za=point_za,
+            point_az=point_az,
             wx_t=wx_t,
             wx_T=wx_T,
             wx_P=wx_P,
@@ -150,8 +152,8 @@ class MSReader:
 # ---------------------------------------------------------------------------
 
 
-def _read_antenna(path: Path) -> tuple[list[str], np.ndarray]:
-    """Return (names, positions) where positions is (n_ant, 3) ITRF metres."""
+def _read_antenna(path: Path) -> tuple[list[str], np.ndarray, np.ndarray]:
+    """Return (names, positions, dish_diameters); positions are (n_ant, 3) ITRF m."""
     _table = import_casatools().table
 
     tb = _table()
@@ -159,9 +161,10 @@ def _read_antenna(path: Path) -> tuple[list[str], np.ndarray]:
         tb.open(str(path / "ANTENNA"))
         names = [str(n) for n in tb.getcol("NAME")]
         pos = tb.getcol("POSITION").T.copy()  # (3, n_ant) → (n_ant, 3)
+        diam = tb.getcol("DISH_DIAMETER").astype(np.float64)
     finally:
         tb.close()
-    return names, pos
+    return names, pos, diam
 
 
 def _read_spectral_window(
@@ -253,10 +256,10 @@ def _read_caldevice(
 def _read_pointing(
     path: Path,
     n_ant: int,
-) -> tuple[list[np.ndarray], list[np.ndarray]]:
-    """Return per-antenna (times, zenith_angles_deg) lists.
+) -> tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray]]:
+    """Return per-antenna (times, zenith_angles_deg, azimuths_deg) lists.
 
-    `times[a]` and `zenith_angles[a]` are 1-D float64 arrays sorted by time.
+    Each entry is a 1-D float64 array sorted by time.
     """
     _table = import_casatools().table
 
@@ -271,18 +274,20 @@ def _read_pointing(
 
     # elevation is ENCODER[1]; zenith_angle = 90 − deg(elevation)
     all_za = 90.0 - np.rad2deg(all_enc[1])
+    all_az = np.rad2deg(all_enc[0])
 
     point_t: list[np.ndarray] = []
     point_za: list[np.ndarray] = []
+    point_az: list[np.ndarray] = []
     for a in range(n_ant):
         mask = all_ant == a
         t_a = all_times[mask]
-        za_a = all_za[mask]
         order = np.argsort(t_a)
         point_t.append(t_a[order])
-        point_za.append(za_a[order])
+        point_za.append(all_za[mask][order])
+        point_az.append(all_az[mask][order])
 
-    return point_t, point_za
+    return point_t, point_za, point_az
 
 
 def _read_weather(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -321,6 +326,7 @@ def _build_dataset(
     path: Path,
     ant_names: list[str],
     ant_positions: np.ndarray,
+    dish_diameter: np.ndarray,
     spw_freq: np.ndarray,
     spw_bw: np.ndarray,
     spw_bands: np.ndarray,
@@ -333,6 +339,7 @@ def _build_dataset(
     tcal_ref: np.ndarray,
     point_t: list[np.ndarray],
     point_za: list[np.ndarray],
+    point_az: list[np.ndarray],
     wx_t: np.ndarray,
     wx_T: np.ndarray,
     wx_P: np.ndarray,
@@ -387,6 +394,7 @@ def _build_dataset(
     switched_diff = np.full((n_scan, n_ant, n_spw, 2, n_time), np.nan, dtype=np.float32)
     switched_sum = np.full((n_scan, n_ant, n_spw, 2, n_time), np.nan, dtype=np.float32)
     zenith_angle = np.full((n_scan, n_ant, n_time), np.nan, dtype=np.float32)
+    azimuth = np.full((n_scan, n_ant, n_time), np.nan, dtype=np.float32)
     weather_T = np.full((n_scan, n_time), np.nan, dtype=np.float32)
     weather_P = np.full((n_scan, n_time), np.nan, dtype=np.float32)
     weather_RH = np.full((n_scan, n_time), np.nan, dtype=np.float32)
@@ -414,12 +422,13 @@ def _build_dataset(
         weather_P[i, :n_t] = np.interp(ts, wx_t, wx_P).astype(np.float32)
         weather_RH[i, :n_t] = np.interp(ts, wx_t, wx_RH).astype(np.float32)
 
-        # --- zenith angle (nearest POINTING sample per antenna) ---
+        # --- zenith angle, azimuth (nearest POINTING sample per antenna) ---
         for a in range(n_ant):
             if len(point_t[a]) == 0:
                 continue
             idx = _nearest_idx(point_t[a], ts)
             zenith_angle[i, a, :n_t] = point_za[a][idx].astype(np.float32)
+            azimuth[i, a, :n_t] = point_az[a][idx].astype(np.float32)
 
         # --- SYSPOWER per scan (read once above, all antennas and spws) ---
         rows = scan_rows[sc]
@@ -477,12 +486,14 @@ def _build_dataset(
         ant_names=ant_names,
         tip_spws=tip_spws,
         ant_positions=ant_positions,
+        dish_diameter=dish_diameter,
         spw_freq=spw_freq,
         spw_bw=spw_bw,
         spw_bands=spw_bands,
         switched_diff=switched_diff,
         switched_sum=switched_sum,
         zenith_angle=zenith_angle,
+        azimuth=azimuth,
         tcal_ref=tcal_ref,
         weather_T=weather_T,
         weather_P=weather_P,

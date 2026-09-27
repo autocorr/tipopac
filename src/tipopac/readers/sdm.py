@@ -127,7 +127,7 @@ class SDMReader:
         # sdmpy fallback on layout drift) and thread it to both consumers.
         sp_data = _fast_or_sdmpy(sdm["SysPower"], _fastbin.unpack_syspower)
 
-        ant_names, ant_positions, ant_id_to_idx = _read_antenna(sdm)
+        ant_names, ant_positions, dish_diameter, ant_id_to_idx = _read_antenna(sdm)
         spw_freq, spw_bw, spw_bands, spw_id_to_idx = _read_spectral_window(sdm)
         scan_ids, scan_spws, scan_t_start, scan_t_end = _read_scan_meta(sdm, sp_data)
 
@@ -145,13 +145,14 @@ class SDMReader:
         tcal_ref = _read_caldevice(
             sdm, len(ant_names), ant_id_to_idx, tip_spws, spw_to_idx, spw_id_to_idx
         )
-        point_t, point_za = _read_pointing(sdm, len(ant_names), ant_id_to_idx)
+        point_t, point_za, point_az = _read_pointing(sdm, len(ant_names), ant_id_to_idx)
         wx_t, wx_T, wx_P, wx_RH = _read_weather(sdm)
 
         ds = _build_dataset(
             path=self._path,
             ant_names=ant_names,
             ant_positions=ant_positions,
+            dish_diameter=dish_diameter,
             spw_freq=spw_freq,
             spw_bw=spw_bw,
             spw_bands=spw_bands,
@@ -165,6 +166,7 @@ class SDMReader:
             tcal_ref=tcal_ref,
             point_t=point_t,
             point_za=point_za,
+            point_az=point_az,
             wx_t=wx_t,
             wx_T=wx_T,
             wx_P=wx_P,
@@ -186,10 +188,10 @@ class SDMReader:
 
 def _read_antenna(
     sdm: Any,
-) -> tuple[list[str], np.ndarray, dict[str, int]]:
-    """Return (names, positions, ant_id_to_idx) from Antenna + Station tables.
+) -> tuple[list[str], np.ndarray, np.ndarray, dict[str, int]]:
+    """Return (names, positions, dish_diameters, ant_id_to_idx) from Antenna + Station.
 
-    positions is (n_ant, 3) ITRF metres.
+    positions is (n_ant, 3) ITRF metres; dish_diameters is (n_ant,) metres.
     ant_id_to_idx maps 'Antenna_N' → row index in Antenna table.
     """
     ant_rows = list(sdm["Antenna"])  # type: ignore[index]
@@ -197,18 +199,25 @@ def _read_antenna(
 
     names: list[str] = []
     positions: list[list[float]] = []
+    diameters: list[float] = []
     ant_id_to_idx: dict[str, int] = {}
 
     for i, a in enumerate(ant_rows):
         ant_id = str(a.antennaId)
         ant_id_to_idx[ant_id] = i
         names.append(str(a.name))
+        diameters.append(float(a.dishDiameter))
         st = stations[str(a.stationId)]
         parts = str(st.position).split()
         # format: '1 3 X Y Z'
         positions.append([float(parts[2]), float(parts[3]), float(parts[4])])
 
-    return names, np.array(positions, dtype=np.float64), ant_id_to_idx
+    return (
+        names,
+        np.array(positions, dtype=np.float64),
+        np.array(diameters, dtype=np.float64),
+        ant_id_to_idx,
+    )
 
 
 def _read_spectral_window(
@@ -315,11 +324,11 @@ def _read_pointing(
     sdm: Any,
     n_ant: int,
     ant_id_to_idx: dict[str, int],
-) -> tuple[list[np.ndarray], list[np.ndarray]]:
-    """Return per-antenna (times_MJD_sec, zenith_angles_deg) lists.
+) -> tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray]]:
+    """Return per-antenna (times_MJD_sec, zenith_angles_deg, azimuths_deg) lists.
 
     Each list entry is a 1-D float64 array sorted by time.
-    encoder[row, 0, 1] is the AZELGEO elevation in radians.
+    encoder[row, 0, :] is the AZELGEO (azimuth, elevation) in radians.
     """
     pt_data = _fast_or_sdmpy(sdm["Pointing"], _fastbin.unpack_pointing)
 
@@ -330,23 +339,22 @@ def _read_pointing(
     # elevation is encoder[:, 0, 1]; zenith_angle = 90 − deg(el)
     el_rad = encoders[:, 0, 1]
     za_all = 90.0 - np.rad2deg(el_rad)
+    az_all = np.rad2deg(encoders[:, 0, 0])
     t_all_s = times_ns.astype(np.float64) / 1e9
 
-    point_t: list[np.ndarray] = []
-    point_za: list[np.ndarray] = []
-    for _ in range(n_ant):
-        point_t.append(np.empty(0, dtype=np.float64))
-        point_za.append(np.empty(0, dtype=np.float64))
+    point_t = [np.empty(0, dtype=np.float64) for _ in range(n_ant)]
+    point_za = [np.empty(0, dtype=np.float64) for _ in range(n_ant)]
+    point_az = [np.empty(0, dtype=np.float64) for _ in range(n_ant)]
 
     for ant_id, idx in ant_id_to_idx.items():
         mask = ant_ids == ant_id
         t_a = t_all_s[mask]
-        za_a = za_all[mask]
         order = np.argsort(t_a)
         point_t[idx] = t_a[order]
-        point_za[idx] = za_a[order]
+        point_za[idx] = za_all[mask][order]
+        point_az[idx] = az_all[mask][order]
 
-    return point_t, point_za
+    return point_t, point_za, point_az
 
 
 def _read_weather(
@@ -392,6 +400,7 @@ def _build_dataset(
     path: Path,
     ant_names: list[str],
     ant_positions: np.ndarray,
+    dish_diameter: np.ndarray,
     spw_freq: np.ndarray,
     spw_bw: np.ndarray,
     spw_bands: np.ndarray,
@@ -405,6 +414,7 @@ def _build_dataset(
     tcal_ref: np.ndarray,
     point_t: list[np.ndarray],
     point_za: list[np.ndarray],
+    point_az: list[np.ndarray],
     wx_t: np.ndarray,
     wx_T: np.ndarray,
     wx_P: np.ndarray,
@@ -434,6 +444,7 @@ def _build_dataset(
     switched_diff = np.full((n_scan, n_ant, n_spw, 2, n_time), np.nan, dtype=np.float32)
     switched_sum = np.full((n_scan, n_ant, n_spw, 2, n_time), np.nan, dtype=np.float32)
     zenith_angle = np.full((n_scan, n_ant, n_time), np.nan, dtype=np.float32)
+    azimuth = np.full((n_scan, n_ant, n_time), np.nan, dtype=np.float32)
     weather_T = np.full((n_scan, n_time), np.nan, dtype=np.float32)
     weather_P = np.full((n_scan, n_time), np.nan, dtype=np.float32)
     weather_RH = np.full((n_scan, n_time), np.nan, dtype=np.float32)
@@ -468,12 +479,13 @@ def _build_dataset(
             weather_P[i, :n_t] = np.interp(ts, wx_t, wx_P).astype(np.float32)
             weather_RH[i, :n_t] = np.interp(ts, wx_t, wx_RH).astype(np.float32)
 
-        # --- zenith angle (nearest Pointing sample per antenna) ---
+        # --- zenith angle, azimuth (nearest Pointing sample per antenna) ---
         for a in range(n_ant):
             if len(point_t[a]) == 0:
                 continue
             idx = _nearest_idx(point_t[a], ts)
             zenith_angle[i, a, :n_t] = point_za[a][idx].astype(np.float32)
+            azimuth[i, a, :n_t] = point_az[a][idx].astype(np.float32)
 
         # --- SysPower: one scan-wide mask then iterate rows ---
         t0_ns = int(scan_t_start[sc] * 1e9)
@@ -536,12 +548,14 @@ def _build_dataset(
         ant_names=ant_names,
         tip_spws=tip_spws,
         ant_positions=ant_positions,
+        dish_diameter=dish_diameter,
         spw_freq=spw_freq,
         spw_bw=spw_bw,
         spw_bands=spw_bands,
         switched_diff=switched_diff,
         switched_sum=switched_sum,
         zenith_angle=zenith_angle,
+        azimuth=azimuth,
         tcal_ref=tcal_ref,
         weather_T=weather_T,
         weather_P=weather_P,

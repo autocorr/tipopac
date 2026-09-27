@@ -333,6 +333,10 @@ def _make_tcal_ds(
                 ("scan", "antenna", "time"),
                 np.tile(z.astype(np.float32), (1, n_ant, 1)),
             ),
+            "azimuth": (
+                ("scan", "antenna", "time"),
+                np.full((1, n_ant, z.size), 5.0, dtype=np.float32),
+            ),
             "tcal_ref": (
                 ("antenna", "spw", "polarization"),
                 np.full((n_ant, 1, 2), tcal, dtype=np.float32),
@@ -371,6 +375,7 @@ def _make_tcal_ds(
                 ("antenna", "xyz"),
                 np.zeros((n_ant, 3), dtype=np.float64),
             ),
+            "dish_diameter": (("antenna",), np.full(n_ant, 25.0)),
             "scan_time_start": (("scan",), np.array([0.0])),
             "scan_time_end": (("scan",), np.array([90.0])),
             "time_utc": (
