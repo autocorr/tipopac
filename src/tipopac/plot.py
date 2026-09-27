@@ -1124,10 +1124,11 @@ _PAGE_CSS = """\
   div.scroll { max-height: calc(100vh - 8em); overflow: auto; }
   div.scroll thead th { position: sticky; top: 0; background: #fff; }
   p.note { color: #666; font-size: 0.85em; max-width: 42em; }
-  p.warn {
+  div.warn {
     color: #8a5300; background: #fff4e0; border-left: 4px solid #e69500;
-    padding: 0.5em 0.8em; max-width: 48em;
+    padding: 0.5em 0.8em; margin: 1em 0; max-width: 48em;
   }
+  div.warn ul { margin: 0.3em 0 0; padding-left: 1.4em; }
 """
 
 
@@ -1281,7 +1282,7 @@ class Summary(_HtmlPage):
         rms = float(self.ds["tau_resid_rms"].values[0])
         if rms > TAU_RESID_RMS_MAX:
             reasons.append(
-                f"scan-to-scan τ scatter {rms:.1%} exceeds {TAU_RESID_RMS_MAX:.0%}"
+                f"Scan-to-scan τ scatter {rms:.1%} exceeds {TAU_RESID_RMS_MAX:.0%}"
             )
         wet = self.ds["scan"].values[self.ds["pwv_kaq"].values > KAQ_PWV_MAX_MM]
         if wet.size:
@@ -1299,11 +1300,10 @@ class Summary(_HtmlPage):
                     f"{KAQ_PWV_EXCESS_MAX_MM:.0f} mm on scan(s) "
                     + ", ".join(str(int(s)) for s in over)
                 )
+        items = "".join(f"<li>{escape(r)}</li>" for r in reasons)
         return (
-            '<p class="warn">Possible cloud contamination: '
-            + escape("; ".join(reasons))
-            + ". The am model has no cloud liquid or ice; the fitted PWV absorbs"
-            " part of the excess opacity.</p>\n"
+            '<div class="warn"><strong>Possible cloud contamination</strong>'
+            f"<ul>{items}</ul></div>\n"
         )
 
     # ------------------------------------------------------------------
@@ -1389,8 +1389,10 @@ class Summary(_HtmlPage):
         missing = [self._MISSING] * n_scan
         if "cloud_cover" in ds.data_vars:
             cover = [
-                "/".join(self._fmt(100.0 * v, ".0f") for v in row)
-                for row in ds["cloud_cover"].values
+                " / ".join(self._fmt(100.0 * v, ".0f") for v in row)
+                for row in ds["cloud_cover"]
+                .sel(cloud_layer=["low", "mid", "high"])
+                .values
             ]
         else:
             cover = missing
@@ -1417,7 +1419,7 @@ class Summary(_HtmlPage):
             else missing
         )
         return [
-            ("GFS cloud T/L/M/H [%]", cover),
+            ("Cloud coverage (L/M/H) [%]", cover),
             ("τ excess vs model", resid),
             ("Ka/Q-implied PWV [mm]", pwv),
             ("Ka/Q PWV − HRRR [mm]", excess),

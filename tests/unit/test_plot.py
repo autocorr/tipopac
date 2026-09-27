@@ -1216,7 +1216,9 @@ def _cloud_ds(rms: float, suspect: bool, pwv_kaq: list[float]) -> xr.Dataset:
 
 def test_summary_cloud_rows_and_warning() -> None:
     body = PlotData(_cloud_ds(0.08, True, [35.0, 50.0])).summary()._render()
-    assert "<th>GFS cloud T/L/M/H [%]</th><td>100/0/90/20</td>" in body
+    assert "<th>Cloud coverage (L/M/H) [%]</th><td>0 / 90 / 20</td>" in body
+    assert "<strong>Possible cloud contamination</strong><ul><li>" in body
+    assert "am model" not in body
     assert "<td>+10.0%</td>" in body
     assert "<td>35.0</td><td>≥ 50</td>" in body
     assert "RMS 8.0%, mean +2.5% (2 scans)" in body
@@ -1229,7 +1231,7 @@ def test_summary_cloud_insufficient_scans_and_absent() -> None:
     body = PlotData(_cloud_ds(np.nan, False, [5.0, 6.0])).summary()._render()
     assert "insufficient scans (2)" in body
     assert 'class="warn"' not in body
-    assert "<th>GFS cloud T/L/M/H [%]</th><td>—</td>" in _summary_html()
+    assert "<th>Cloud coverage (L/M/H) [%]</th><td>—</td>" in _summary_html()
 
 
 def test_summary_reports_hrrr_pwv_excess() -> None:
@@ -1238,4 +1240,4 @@ def test_summary_reports_hrrr_pwv_excess() -> None:
     body = PlotData(ds).summary()._render()
     assert "<th>Ka/Q PWV − HRRR [mm]</th><td>+12.0</td><td>+1.5</td>" in body
     assert "exceeds HRRR by more than 10 mm on scan(s) 1" in body
-    assert "τ scatter" not in body.split('class="warn"')[1].split("</p>")[0]
+    assert "τ scatter" not in body.split('class="warn"')[1].split("</div>")[0]
