@@ -438,7 +438,9 @@ def _build_dataset(
     weather_P = np.full((n_scan, n_time), np.nan, dtype=np.float32)
     weather_RH = np.full((n_scan, n_time), np.nan, dtype=np.float32)
     exposure_time = np.full((n_scan, n_time), np.nan, dtype=np.float32)
-    flag = np.ones((n_scan, n_ant, n_spw, 2, n_time), dtype=bool)
+    flag = np.full(
+        (n_scan, n_ant, n_spw, 2, n_time), schema.FlagBit.NO_DATA, dtype=np.uint8
+    )
 
     sp_field_names = set(sp_data.dtype.names or ())
     sp_interval_field: str | None = None
@@ -525,7 +527,7 @@ def _build_dataset(
     for i in range(n_scan):
         n_t = len(scan_times[i])
         if n_t < n_time:
-            flag[i, :, :, :, n_t:] = True
+            flag[i, :, :, :, n_t:] = schema.FlagBit.NO_DATA
 
     return build_canonical_dataset(
         path=path,

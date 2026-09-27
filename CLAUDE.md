@@ -48,7 +48,8 @@ The integration test is gated by `pytest.mark.slow` and needs the
   the per-antenna values broadcast equal. Same for `pwv(antenna)`.
   Downstream code simplification — deliberate.
 - **Time axis is per-scan-local and NaN-padded.** No MultiIndex; the
-  `flag` array masks the pad. Reductions over `time` must go through
+  `flag` array masks the pad. `flag` is a uint8 reason bitmask
+  (`schema.FlagBit`); test it with `schema.flagged` / `!= 0`, never `~`. Reductions over `time` must go through
   `schema.apply_flags(ds, var)`, never `ds[var]` directly. The two
   sanctioned exceptions (design.md §4.1) are `fit.valid_samples` on the
   numpy fit path and station-level weather, which takes no flag mask.

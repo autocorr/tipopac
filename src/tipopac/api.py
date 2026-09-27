@@ -12,6 +12,7 @@ from typing import Any, Literal
 import numpy as np
 import xarray as xr
 
+from tipopac import schema
 from tipopac.atmgrid import (
     DEFAULT_FREQ_STEP_HZ,
     DEFAULT_N_WORKERS,
@@ -118,6 +119,10 @@ def _write_dataset_netcdf(ds: xr.Dataset, path: Path) -> None:
     """
     to_write = ds.copy()
     to_write.attrs = {k: _coerce_attr_for_netcdf(v) for k, v in to_write.attrs.items()}
+    if "flag" in to_write.data_vars:
+        to_write["flag"].attrs.update(
+            flag_masks=schema.FLAG_MASKS, flag_meanings=schema.FLAG_MEANINGS
+        )
     to_write.to_netcdf(path)
 
 

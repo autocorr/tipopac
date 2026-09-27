@@ -73,7 +73,7 @@ def _make_flag_ds(n_time: int = 11) -> xr.Dataset:
             ),
             "flag": (
                 ("scan", "antenna", "spw", "polarization", "time"),
-                np.zeros((n_scan, n_ant, n_spw, n_pol, n_time), dtype=bool),
+                np.zeros((n_scan, n_ant, n_spw, n_pol, n_time), dtype=np.uint8),
             ),
         },
         coords={
@@ -103,7 +103,7 @@ def _make_flag_ds(n_time: int = 11) -> xr.Dataset:
 
 
 def _flag_vals(ds: xr.Dataset) -> np.ndarray:
-    return ds["flag"].values  # (1, 2, 3, 2, n_time)
+    return ds["flag"].values != 0
 
 
 def test_no_overlap() -> None:
@@ -408,7 +408,7 @@ def test_apply_user_file_flags_correct_times(tmp_path: Path) -> None:
 
     apply(ds, online=False, file=flag_file)
 
-    flag = ds["flag"].values  # (1, 2, 3, 2, 11)
+    flag = ds["flag"].values != 0
     spw_idx = int(np.where(ds.coords["spw"].values == 7)[0][0])  # index 1
     ant_idx = int(
         np.where(np.asarray(ds.coords["antenna"].values, dtype=str) == "ea01")[0][0]
@@ -635,7 +635,7 @@ def test_sdm_flag_xml_applies_interval(tmp_path: Path) -> None:
 
     apply(ds, online=True, file=None)
 
-    flag = ds["flag"].values
+    flag = ds["flag"].values != 0
     expected = np.array(
         [False, False, False, True, True, True, True, False, False, False, False]
     )
@@ -672,7 +672,7 @@ def test_sdm_flag_xml_multi_antenna_row(tmp_path: Path) -> None:
 
     apply(ds, online=True, file=None)
 
-    flag = ds["flag"].values
+    flag = ds["flag"].values != 0
     for ant_idx in (0, 1):
         np.testing.assert_array_equal(
             flag[0, ant_idx, 0, 0, 3:7], np.array([True, True, True, True])
@@ -750,14 +750,16 @@ def test_apply_intervals_matches_per_command() -> None:
     for antenna, t_start, t_end in commands:
         _apply_interval(ds_loop, antenna, "*", t_start, t_end)
 
-    np.testing.assert_array_equal(ds_batch["flag"].values, ds_loop["flag"].values)
+    np.testing.assert_array_equal(
+        ds_batch["flag"].values != 0, ds_loop["flag"].values != 0
+    )
 
 
 def test_apply_intervals_wildcard_antenna() -> None:
     """antenna='*' in a batch flags every antenna."""
     ds = _make_flag_ds()
     _apply_intervals(ds, [("*", 3.0, 6.0)])
-    flag = ds["flag"].values
+    flag = ds["flag"].values != 0
     for ant_idx in (0, 1):
         np.testing.assert_array_equal(
             flag[0, ant_idx, 0, 0, :],
@@ -782,3 +784,17 @@ def test_apply_intervals_empty_is_noop() -> None:
     ds = _make_flag_ds()
     _apply_intervals(ds, [])
     assert not ds["flag"].values.any()
+
+
+def test_online_and_user_flags_compose_as_bits() -> None:
+    """Online and user flags on the same cell OR to ONLINE|USER."""
+    ds = _make_flag_ds()
+    _apply_intervals(ds, [("ea01", 3.0, 6.0)])
+    _apply_interval(ds, "ea01", "*", 5.0, 8.0)
+    flag = ds["flag"].values[0, 0, 0, 0, :]
+    assert ds["flag"].dtype == np.uint8
+    assert flag[3] == schema.FlagBit.ONLINE
+    assert flag[5] == schema.FlagBit.ONLINE | schema.FlagBit.USER
+    assert flag[8] == schema.FlagBit.USER
+    assert flag[9] == 0
+    assert not (ds["flag"].values[0, 1] != 0).any()

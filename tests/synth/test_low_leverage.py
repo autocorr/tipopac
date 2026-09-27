@@ -96,7 +96,7 @@ def _make_synth_ds(
             ),
             "flag": (
                 ("scan", "antenna", "spw", "polarization", "time"),
-                np.zeros((n_scan, n_ant, n_spw, 2, n_time), dtype=bool),
+                np.zeros((n_scan, n_ant, n_spw, 2, n_time), dtype=np.uint8),
             ),
         },
         coords={

@@ -94,7 +94,7 @@ def _make_fitted_ds(
             ),
             "flag": (
                 ("scan", "antenna", "spw", "polarization", "time"),
-                np.zeros((n_scan, n_ant, n_spw, 2, n_time), dtype=bool),
+                np.zeros((n_scan, n_ant, n_spw, 2, n_time), dtype=np.uint8),
             ),
             "tau_zenith": (("scan", "antenna", "spw"), tau),
             "tau_err": (("scan", "antenna", "spw"), tau_err),

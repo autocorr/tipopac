@@ -29,6 +29,7 @@ import numpy as np
 import xarray as xr
 
 from tipopac._casa import import_casatools
+from tipopac.schema import FlagBit
 
 __all__ = ["apply"]
 
@@ -126,6 +127,11 @@ def _parse_user_line(line: str) -> tuple[str, str, float, float] | None:
     return antenna, spw, tr[0], tr[1]
 
 
+def _or_bit(ds: xr.Dataset, mask: xr.DataArray, bit: FlagBit) -> None:
+    """OR ``bit`` into ``ds['flag']`` wherever the broadcast ``mask`` is True."""
+    ds["flag"] = ds["flag"] | xr.where(mask, np.uint8(bit), np.uint8(0))
+
+
 def _apply_interval(
     ds: xr.Dataset,
     antenna: str,
@@ -156,7 +162,7 @@ def _apply_interval(
             return
         mask = mask & (ds["spw"] == spw_int)
 
-    ds["flag"] = ds["flag"] | mask
+    _or_bit(ds, mask, FlagBit.USER)
 
 
 def _apply_intervals(
@@ -183,7 +189,7 @@ def _apply_intervals(
             continue
         acc[:, a, :] |= hit
 
-    ds["flag"] = ds["flag"] | xr.DataArray(acc, dims=("scan", "antenna", "time"))
+    _or_bit(ds, xr.DataArray(acc, dims=("scan", "antenna", "time")), FlagBit.ONLINE)
 
 
 def _warn_dropped(dropped: Sequence[str], label: str, n_total: int) -> None:

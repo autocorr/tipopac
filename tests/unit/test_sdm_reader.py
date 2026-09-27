@@ -165,7 +165,7 @@ def test_sdm_reader_flag_pad_invariant(ds_sdm) -> None:
 def test_sdm_reader_no_data_in_flagged_cells(ds_sdm) -> None:
     """switched_diff must be NaN wherever flag is True."""
     diff = ds_sdm["switched_diff"].values
-    fl = ds_sdm["flag"].values
+    fl = ds_sdm["flag"].values != 0
     assert np.all(np.isnan(diff[fl])), "flagged cells contain non-NaN switched_diff"
 
 
@@ -258,8 +258,8 @@ def test_sdm_ms_parity_syspower(ds_ms, ds_sdm) -> None:
     for var in ("switched_diff", "switched_sum"):
         ms_arr = ds_ms[var].values  # (scan, ant, spw, pol, time)
         sdm_arr = ds_sdm[var].values
-        fl_ms = ds_ms["flag"].values
-        fl_sdm = ds_sdm["flag"].values
+        fl_ms = ds_ms["flag"].values != 0
+        fl_sdm = ds_sdm["flag"].values != 0
 
         for i in range(n_scan):
             jj_ms, jj_sdm = _common_time_indices(utc_ms[i], utc_sdm[i])
@@ -434,9 +434,9 @@ def test_sdm_online_flags_change_flag_array(ds_sdm) -> None:
     """
     from tipopac import flags
 
-    before = int(ds_sdm["flag"].values.sum())
+    before = int((ds_sdm["flag"].values != 0).sum())
     flags.apply(ds_sdm, online=True, file=None)
-    delta = int(ds_sdm["flag"].values.sum()) - before
+    delta = int((ds_sdm["flag"].values != 0).sum()) - before
 
     assert delta > 0, "online flags set no cells"
     assert 0.5 < delta / 17856 < 2.0, f"delta {delta} far from the MS's 17856"

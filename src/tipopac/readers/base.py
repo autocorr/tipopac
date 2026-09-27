@@ -186,7 +186,7 @@ def _scatter_syspower(
     for pol in (0, 1):
         switched_diff[scan, ant_idx, spw_idx, pol, slot_idx] = diff[:, pol]
         switched_sum[scan, ant_idx, spw_idx, pol, slot_idx] = total[:, pol]
-        flag[scan, ant_idx, spw_idx, pol, slot_idx] = False
+        flag[scan, ant_idx, spw_idx, pol, slot_idx] = 0
 
 
 def _slot_medians(slot_idx: np.ndarray, values: np.ndarray, n_t: int) -> np.ndarray:

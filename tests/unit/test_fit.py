@@ -176,6 +176,19 @@ def test_valid_samples_applies_tr_upper_to_both_pols() -> None:
     assert keep.sum() == n - 1
 
 
+def test_valid_samples_treats_any_nonzero_flag_as_flagged() -> None:
+    from tipopac.fit import valid_samples
+
+    n = 4
+    tsys = np.full(n, 100.0)
+    sigma = np.full(n, 1.0)
+    flag_R = np.array([0, 2, 0, 12], dtype=np.uint8)
+    flag_L = np.array([0, 0, 8, 0], dtype=np.uint8)
+
+    keep = valid_samples(tsys, tsys, sigma, sigma, flag_R, flag_L)
+    np.testing.assert_array_equal(keep, [True, False, False, False])
+
+
 def test_fit_screens_hot_l_pol_sample() -> None:
     """A single L>300 K sample is dropped, matching the R-side behaviour."""
     ds = _make_tip_ds(n_time=10, noise_K=0.0)
@@ -342,7 +355,7 @@ def _make_tcal_ds(
             ),
             "flag": (
                 ("scan", "antenna", "spw", "polarization", "time"),
-                np.zeros((1, n_ant, 1, 2, n_time), dtype=bool),
+                np.zeros((1, n_ant, 1, 2, n_time), dtype=np.uint8),
             ),
         },
         coords={

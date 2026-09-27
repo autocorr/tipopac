@@ -293,7 +293,13 @@ Data variables — inputs (filled by readers)
   weather_P     (scan, time)                               float32   Pa
   weather_RH    (scan, time)                               float32   fractional (0–1)
   exposure_time (scan, time)                               float32   s   per-sample integration
-  flag          (scan, antenna, spw, polarization, time)   bool
+  flag          (scan, antenna, spw, polarization, time)   uint8     reason bitmask, 0 = unflagged
+
+Flag bits (schema.FlagBit; CF flag_masks/flag_meanings on the NetCDF var)
+  1  no_data    reader: no SYSPOWER row, or the NaN pad
+  2  online     MS FLAG_CMD / SDM Flag.xml
+  4  user       user flag file
+  8  shadow     reserved for geometric antenna shadowing
 
 Data variables — fit results (filled by fit.py)
   Tsys          (scan, antenna, spw, polarization, time)   float32   K
@@ -363,8 +369,11 @@ Attrs
   identical `pwv[ant]` across antennas. This is deliberate.
 - **Time axis is per-scan-local and NaN-padded.** No MultiIndex.
   `ds["flag"]` masks the pad and any flagged sample.
+- **`flag` is a reason bitmask.** Any nonzero value is flagged; test
+  with `schema.flagged(flag)` or `flag != 0`, never `~flag`, which on
+  `uint8` is a silent no-op mask.
 - **Flag-respecting projections.** `schema.apply_flags(ds, var)`
-  returns `ds[var].where(~ds.flag)` (with `flag` reduced over any
+  returns `ds[var].where(ds.flag == 0)` (with `flag` reduced over any
   dims missing from `var`, plus any named in `joint_over` —
   `joint_over=("polarization",)` masks a sample in both pols if
   either is flagged). All reductions over `time` must go
@@ -812,7 +821,8 @@ None) -> None` updates `ds["flag"]` in place.
   spanning, etc.) collapses to this single expression. Online flags
   accumulate it at `(scan, antenna, time)` and broadcast once per
   batch rather than once per command; user-file flags broadcast per
-  command, since they may select an spw.
+  command, since they may select an spw. Each source ORs its own bit
+  (`ONLINE`, `USER`) into `ds["flag"]`, so a cell keeps every reason.
 
 ---
 

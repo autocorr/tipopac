@@ -211,7 +211,7 @@ def test_ms_reader_flag_pad_invariant(ds_ms) -> None:
 def test_ms_reader_no_data_in_flagged_cells(ds_ms) -> None:
     """switched_diff must be NaN wherever flag is True for all (ant, spw, pol, t)."""
     diff = ds_ms["switched_diff"].values
-    fl = ds_ms["flag"].values
+    fl = ds_ms["flag"].values != 0
     # All flagged cells must be NaN
     assert np.all(np.isnan(diff[fl])), "flagged cells contain non-NaN switched_diff"
 

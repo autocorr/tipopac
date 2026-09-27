@@ -197,3 +197,20 @@ def test_write_tsv_concatenates_groups(tmp_path: Path) -> None:
     np.testing.assert_array_equal(data[8:, 0], 1)
     np.testing.assert_allclose(data[:8, 2], 0.02)
     np.testing.assert_allclose(data[8:, 2], 0.04)
+
+
+def test_write_dataset_netcdf_flag_carries_cf_bit_attrs(tmp_path: Path) -> None:
+    from tipopac import schema
+
+    ds = xr.Dataset({"flag": (("time",), np.array([0, 1, 6, 8], dtype=np.uint8))})
+    path = tmp_path / "tipopac.nc"
+    _write_dataset_netcdf(ds, path)
+    assert "flag_masks" not in ds["flag"].attrs
+
+    with xr.open_dataset(path) as reopened:
+        assert reopened["flag"].dtype == np.uint8
+        np.testing.assert_array_equal(
+            reopened["flag"].attrs["flag_masks"], [1, 2, 4, 8]
+        )
+        assert reopened["flag"].attrs["flag_meanings"] == "no_data online user shadow"
+        assert reopened["flag"].attrs["flag_meanings"] == schema.FLAG_MEANINGS

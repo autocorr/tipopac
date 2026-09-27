@@ -135,7 +135,7 @@ def make_tipping_dataset(
             ),
             "flag": (
                 ("scan", "antenna", "spw", "polarization", "time"),
-                np.zeros((n_scan, n_ant, n_spw, 2, n_time), dtype=bool),
+                np.zeros((n_scan, n_ant, n_spw, 2, n_time), dtype=np.uint8),
             ),
         },
         coords={
@@ -248,7 +248,7 @@ def make_fitted_dataset(
         ),
         "flag": (
             ("scan", "antenna", "spw", "polarization", "time"),
-            np.zeros((n_scan, n_ant, n_spw, 2, n_time), dtype=bool),
+            np.zeros((n_scan, n_ant, n_spw, 2, n_time), dtype=np.uint8),
         ),
         "Tsys": (("scan", "antenna", "spw", "polarization", "time"), tsys),
         "tau_zenith": (("scan", "antenna", "spw"), tau_zenith),

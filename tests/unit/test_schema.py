@@ -12,9 +12,11 @@ import xarray as xr
 from tipopac.schema import (
     POL_VALUES,
     VLA_CLIMATOLOGICAL_SURFACE_T_K,
+    FlagBit,
     SchemaError,
     antenna_weighted_tau,
     apply_flags,
+    flagged,
     inverse_variance_mean,
     select_group,
     surface_T_mean,
@@ -71,7 +73,7 @@ def make_minimal_ds(
             ("scan", "time"),
             np.full((n_scans, n_time), 1.0, dtype=np.float32),
         ),
-        "flag": (full_dims, np.zeros(full_shape, dtype=np.bool_)),
+        "flag": (full_dims, np.zeros(full_shape, dtype=np.uint8)),
     }
 
     freqs = np.linspace(1.0e9, 50.0e9, n_spw).astype(np.float64)
@@ -478,3 +480,21 @@ def test_inverse_variance_mean_sequential_equals_joint(zeroed: bool) -> None:
         sequential.values, (values.values * weight).sum() / weight.sum(), rtol=1e-12
     )
     np.testing.assert_allclose(sequential_err.values, weight.sum() ** -0.5, rtol=1e-12)
+
+
+def test_validate_rejects_bool_flag() -> None:
+    ds = make_minimal_ds()
+    ds["flag"] = ds["flag"].astype(bool)
+    with pytest.raises(SchemaError, match="flag"):
+        validate(ds)
+
+
+def test_apply_flags_masks_any_nonzero_bit() -> None:
+    ds = make_minimal_ds()
+    ds["flag"].values[0, 0, 0, 0, 0] = FlagBit.ONLINE | FlagBit.USER
+    ds["flag"].values[0, 0, 0, 0, 1] = FlagBit.SHADOW
+    ds["flag"].values[0, 0, 0, 0, 2] = 255
+    out = apply_flags(ds, "switched_diff")
+    assert np.isnan(out.values[0, 0, 0, 0, :3]).all()
+    assert np.isfinite(out.values[0, 0, 0, 0, 3])
+    np.testing.assert_array_equal(flagged(ds["flag"]).values, ds["flag"].values != 0)

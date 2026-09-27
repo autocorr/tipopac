@@ -35,6 +35,7 @@ from tipopac.schema import (
     SchemaError,
     antenna_weighted_tau,
     apply_flags,
+    flagged,
     inverse_variance_mean,
     select_group,
 )
@@ -947,8 +948,10 @@ class _Heatmap(Plot):
         # cells in one shot. Cells with zero real samples drop out below.
         has_data = ~self.ds_sub["switched_diff"].isnull()
         denom = has_data.sum(dim=("polarization", "time"))
-        flagged = (self.ds_sub["flag"] & has_data).sum(dim=("polarization", "time"))
-        return (flagged / denom.where(denom > 0)).astype(np.float32)
+        n_flagged = (flagged(self.ds_sub["flag"]) & has_data).sum(
+            dim=("polarization", "time")
+        )
+        return (n_flagged / denom.where(denom > 0)).astype(np.float32)
 
     def build(self) -> alt.Chart | alt.FacetChart:
         metric_name = self._metric_name()
@@ -1349,8 +1352,8 @@ class Summary(_HtmlPage):
         # Row 5: flag fraction over observed (ant, spw, pol, time) cells.
         reduce_dims = ("antenna", "spw", "polarization", "time")
         denom = has_data.sum(dim=reduce_dims)
-        flagged = (ds["flag"] & has_data).sum(dim=reduce_dims)
-        frac = (flagged / denom.where(denom > 0)).values
+        n_flagged = (flagged(ds["flag"]) & has_data).sum(dim=reduce_dims)
+        frac = (n_flagged / denom.where(denom > 0)).values
         flag_frac_strs = [self._fmt(v, ".1%") for v in frac]
 
         # Row 6: PWV of the un-scaled atmospheric profile.

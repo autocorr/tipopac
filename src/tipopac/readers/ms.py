@@ -391,8 +391,10 @@ def _build_dataset(
     weather_P = np.full((n_scan, n_time), np.nan, dtype=np.float32)
     weather_RH = np.full((n_scan, n_time), np.nan, dtype=np.float32)
     exposure_time = np.full((n_scan, n_time), np.nan, dtype=np.float32)
-    # flag is True for NaN-pad and missing-spw positions
-    flag = np.ones((n_scan, n_ant, n_spw, 2, n_time), dtype=bool)
+    # flag is NO_DATA for NaN-pad and missing-spw positions
+    flag = np.full(
+        (n_scan, n_ant, n_spw, 2, n_time), schema.FlagBit.NO_DATA, dtype=np.uint8
+    )
     time_utc = np.full((n_scan, n_time), np.nan, dtype=np.float64)
     scan_time_start_arr = np.full(n_scan, np.nan, dtype=np.float64)
     scan_time_end_arr = np.full(n_scan, np.nan, dtype=np.float64)
@@ -466,7 +468,7 @@ def _build_dataset(
     for i in range(n_scan):
         n_t = len(scan_times[i])
         if n_t < n_time:
-            flag[i, :, :, :, n_t:] = True
+            flag[i, :, :, :, n_t:] = schema.FlagBit.NO_DATA
 
     return build_canonical_dataset(
         path=path,

@@ -8,21 +8,26 @@ a validator (`validate`), and the flag-respecting projection helper
 
 from __future__ import annotations
 
+import enum
 import logging
 
 import numpy as np
 import xarray as xr
 
 __all__ = [
+    "FLAG_MASKS",
+    "FLAG_MEANINGS",
     "INPUT_DATA_VARS",
     "OPTIONAL_COORDS",
     "OPTIONAL_DATA_VARS",
     "POL_VALUES",
     "REQUIRED_COORDS",
     "VLA_CLIMATOLOGICAL_SURFACE_T_K",
+    "FlagBit",
     "SchemaError",
     "antenna_weighted_tau",
     "apply_flags",
+    "flagged",
     "inverse_variance_mean",
     "select_group",
     "surface_T_mean",
@@ -36,6 +41,19 @@ VLA_CLIMATOLOGICAL_SURFACE_T_K: float = 284.7
 
 class SchemaError(ValueError):
     """Raised when a dataset does not conform to the §4 contract."""
+
+
+class FlagBit(enum.IntFlag):
+    """Reason bits OR-ed into the uint8 `flag` variable (design.md §4)."""
+
+    NO_DATA = 1
+    ONLINE = 2
+    USER = 4
+    SHADOW = 8
+
+
+FLAG_MASKS: np.ndarray = np.array([int(b) for b in FlagBit], dtype=np.uint8)
+FLAG_MEANINGS: str = " ".join(str(b.name).lower() for b in FlagBit)
 
 
 INPUT_DATA_VARS: dict[str, tuple[tuple[str, ...], np.dtype]] = {
@@ -55,7 +73,7 @@ INPUT_DATA_VARS: dict[str, tuple[tuple[str, ...], np.dtype]] = {
     "exposure_time": (("scan", "time"), np.dtype(np.float32)),
     "flag": (
         ("scan", "antenna", "spw", "polarization", "time"),
-        np.dtype(np.bool_),
+        np.dtype(np.uint8),
     ),
 }
 
@@ -205,12 +223,17 @@ def validate(ds: xr.Dataset) -> None:
             _check_var(ds, name, dims, dtype, kind="optional coord")
 
 
+def flagged(flag: xr.DataArray) -> xr.DataArray:
+    """Return the bool mask of cells carrying any flag reason."""
+    return flag != 0
+
+
 def apply_flags(
     ds: xr.Dataset, var: str, *, joint_over: tuple[str, ...] = ()
 ) -> xr.DataArray:
     """Return `ds[var]` with flagged (or NaN-pad-flagged) samples masked.
 
-    For full-rank variables this is `ds[var].where(~ds.flag)`. For
+    For full-rank variables this is `ds[var].where(ds.flag == 0)`. For
     partial-rank variables (e.g. `weather_T(scan, time)`,
     `zenith_angle(scan, antenna, time)`) the flag array is first reduced
     over the dims the variable lacks via `.any` — a `(scan, time)` sample
@@ -226,11 +249,11 @@ def apply_flags(
     σ-clip masking) — see design.md §4.1 "Representation choices".
     """
     da = ds[var]
-    flag = ds["flag"]
-    reduce_dims = tuple(d for d in flag.dims if d not in da.dims or d in joint_over)
+    mask = flagged(ds["flag"])
+    reduce_dims = tuple(d for d in mask.dims if d not in da.dims or d in joint_over)
     if reduce_dims:
-        flag = flag.any(dim=reduce_dims)
-    return da.where(~flag)
+        mask = mask.any(dim=reduce_dims)
+    return da.where(~mask)
 
 
 def surface_T_mean(ds: xr.Dataset) -> xr.DataArray:

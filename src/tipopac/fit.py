@@ -472,8 +472,8 @@ def valid_samples(
 ) -> np.ndarray:
     """Per-sample validity mask, joint over R/L (shared by Stage A and Stage C)."""
     return (
-        ~flag_R
-        & ~flag_L
+        (flag_R == 0)
+        & (flag_L == 0)
         & (tsys_R > 0)
         & (tsys_R < _TR_UPPER)
         & np.isfinite(tsys_R)

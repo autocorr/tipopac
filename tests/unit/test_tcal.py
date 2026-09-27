@@ -126,7 +126,7 @@ def _make_stage_c_ds(
             ),
             "flag": (
                 ("scan", "antenna", "spw", "polarization", "time"),
-                np.zeros(shape, dtype=bool),
+                np.zeros(shape, dtype=np.uint8),
             ),
             "zenith_angle": (
                 ("scan", "antenna", "time"),
