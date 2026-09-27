@@ -452,8 +452,8 @@ def test_fetch_open_meteo_live() -> None:
 
     from tipopac.atmosphere import _VLA_LAT, _VLA_LON, _fetch_open_meteo
 
-    # 90 days back: past the 16-day forecast horizon so we hit the
-    # archive endpoint, recent enough that open-meteo hasn't pruned
+    # 90 days back: before today, so we hit the archive endpoint,
+    # recent enough that open-meteo hasn't pruned
     # the gfs_hrrr pressure-level data (early-2024 dates have been
     # pruned upstream).
     date_str = (datetime.now(tz=timezone.utc) - timedelta(days=90)).strftime("%Y-%m-%d")
@@ -469,6 +469,16 @@ def test_fetch_open_meteo_live() -> None:
     assert (temperature.to(u.K).value > 0).all()
     assert (h2o_vmr.value >= 0).all()
     assert "endpoint" in meta
+
+
+def test_om_endpoint_uses_archive_before_today() -> None:
+    from tipopac.atmosphere import _OM_ARCHIVE_URL, _OM_FORECAST_URL, _om_endpoint
+
+    now = datetime.now(tz=timezone.utc)
+    assert _om_endpoint(now.strftime("%Y-%m-%d")) == _OM_FORECAST_URL
+    for days in (1, 11, 90):
+        date = (now - timedelta(days=days)).strftime("%Y-%m-%d")
+        assert _om_endpoint(date) == _OM_ARCHIVE_URL
 
 
 @pytest.mark.network

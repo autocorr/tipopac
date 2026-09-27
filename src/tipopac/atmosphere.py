@@ -65,7 +65,6 @@ _OM_FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 # >= ~2021-03-23.
 _OM_ARCHIVE_URL = "https://historical-forecast-api.open-meteo.com/v1/forecast"
 _OM_MODEL = "gfs_hrrr"
-_OM_FORECAST_HORIZON_DAYS = 16  # beyond this age, use archive endpoint
 _OM_TIMEOUT_S = 15.0
 # Earliest date with pressure-level data in the gfs_hrrr historical-forecast
 # archive (empirical lower bound, no authoritative reference). Observations
@@ -427,10 +426,7 @@ def _fetch_open_meteo(
     """
     import openmeteo_requests
 
-    end_dt = datetime.strptime(date_end, "%Y-%m-%d").replace(tzinfo=timezone.utc)
-    now = datetime.now(tz=timezone.utc)
-    age_days = (now - end_dt).total_seconds() / 86400.0
-    url = _OM_ARCHIVE_URL if age_days > _OM_FORECAST_HORIZON_DAYS else _OM_FORECAST_URL
+    url = _om_endpoint(date_end)
 
     # The SDK's `var.PressureLevel()` returns 0 for every variable in the
     # response (at least with the current openmeteo_sdk wire format), so we
@@ -527,15 +523,19 @@ def _fetch_open_meteo(
     return pressure_q, temperature_q, h2o_vmr, hour_unix_s, query_meta
 
 
+def _om_endpoint(date_end: str) -> str:
+    """Historical-forecast endpoint unless the observation ends today (UTC)."""
+    today = datetime.now(tz=timezone.utc).strftime("%Y-%m-%d")
+    return _OM_FORECAST_URL if date_end >= today else _OM_ARCHIVE_URL
+
+
 def _fetch_cloud_cover(
     lat: float, lon: float, date_start: str, date_end: str
 ) -> tuple[np.ndarray, np.ndarray, dict]:
     """Fetch hourly GFS cloud cover as ``(hour_unix_s, cover(n_hour, 4), meta)``."""
     import openmeteo_requests
 
-    end_dt = datetime.strptime(date_end, "%Y-%m-%d").replace(tzinfo=timezone.utc)
-    age_days = (datetime.now(tz=timezone.utc) - end_dt).total_seconds() / 86400.0
-    url = _OM_ARCHIVE_URL if age_days > _OM_FORECAST_HORIZON_DAYS else _OM_FORECAST_URL
+    url = _om_endpoint(date_end)
     names = [
         "cloud_cover" if k == "total" else f"cloud_cover_{k}" for k in CLOUD_LAYERS
     ]

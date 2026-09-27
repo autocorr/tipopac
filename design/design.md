@@ -681,8 +681,9 @@ dataset that already has `atm_pressure` is a no-op.
   failure logs a warning, omits the var, and never affects the profile.
 
 - **`source="open-meteo"` (default).** One HTTP call against
-  `historical-forecast-api.open-meteo.com/v1/forecast` with
-  `models=gfs_hrrr` and pressure-level variables (temperature,
+  `historical-forecast-api.open-meteo.com/v1/forecast` (the forecast API
+  only when the observation ends today UTC; it drops HRRR pressure levels
+  after a few days) with `models=gfs_hrrr` and pressure-level variables (temperature,
   relative humidity) on 825 → 100 hPa in 25 hPa steps, topped
   unblended with the `afgl_climatology` levels up to 1 hPa.
   The fetch covers the full observation UTC date span;
