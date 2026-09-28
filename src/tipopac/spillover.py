@@ -13,58 +13,75 @@ constant — which is exactly why η, not δτ, is what we store. Injecting this
 into the Stage-A model makes ``tau_zenith`` spillover-free at the fit output, so
 Stage B anchors PWV on it directly with no add-back.
 
-``ETA_POLY_COEF`` was derived from the fitted-τ excess against HRRR-anchored am
-opacity, binned in frequency and curvature-corrected to be sampling-independent
-— see design.md §6.
+``ETA_BANDS`` holds η per receiver band (quadratic in C and X, linear above),
+from a joint fit of per-group PWV and η over the wide multi-band executions
+with amwrap 0.2.1. The Q-band value also absorbs any am O₂-wing error.
 """
 
 from __future__ import annotations
+
+import json
 
 import numpy as np
 import xarray as xr
 
 from tipopac.physics import k2nt
 
-# Scalar-or-array type. DataArray is included so predicted_tsys keeps xarray's
-# broadcast-by-dim-name semantics while the fit passes plain ndarrays.
 _Numeric = float | np.ndarray | xr.DataArray
 
 __all__ = [
+    "ETA_BANDS",
     "ETA_MODEL_NAME",
-    "ETA_POLY_COEF",
     "ETA_VALID_GHZ",
+    "eta_bands_json",
     "eta_of_nu",
     "spillover_tsys",
 ]
 
-# Aggregate VLA spillover efficiency η(ν) = c2·ν² + c1·ν + c0, ν in GHz.
-ETA_POLY_COEF: tuple[float, float, float] = (
-    8.471277285232635e-07,
-    -1.1846536203413985e-04,
-    5.178032372034434e-03,
+ETA_BANDS: tuple[tuple[str, float, float, tuple[float, ...]], ...] = (
+    (
+        "C",
+        3.9,
+        7.94,
+        (0.00032800236019941547, -0.0050425218153125565, 0.02365954402396408),
+    ),
+    (
+        "X",
+        7.94,
+        11.94,
+        (-0.00019258222281051446, 0.0034128720892864805, -0.010979051926567014),
+    ),
+    ("Ku", 11.94, 17.94, (-0.00031764792439700675, 0.008436807528958225)),
+    ("K", 17.94, 26.47, (-0.00020490133566505487, 0.008085842344590703)),
+    ("Ka", 26.47, 39.97, (-0.00016092065458708774, 0.008425181925529358)),
+    ("Q", 39.97, 50.5, (-0.00018480905873318742, 0.009506291486008003)),
 )
-ETA_MODEL_NAME: str = "eta_poly_v1"
+ETA_MODEL_NAME: str = "eta_band_poly_v2"
+ETA_VALID_GHZ: tuple[float, float] = (ETA_BANDS[0][1], ETA_BANDS[-1][2])
 
-# Frequency range over which η is applied, GHz — the full JSON validity range
-# (eta_forward_model.json "valid_freq_GHz"); η is set to 0 outside it. The edges
-# are less constrained: C/X (<~12 GHz) is diagnostic-only extrapolation, and
-# above ~45 GHz the binned δτ scatters to ~zero while the quadratic still gives
-# η ≈ 0.14 %, so the Q-band top is mildly over-corrected (findings_roundtrip.md).
-ETA_VALID_GHZ: tuple[float, float] = (4.0, 50.0)
+
+def eta_bands_json() -> str:
+    """``ETA_BANDS`` as a JSON string for the provenance attr."""
+    return json.dumps(
+        {
+            name: {"range_GHz": [lo, hi], "coef": list(coef)}
+            for name, lo, hi, coef in ETA_BANDS
+        }
+    )
 
 
 def eta_of_nu(freq_Hz: _Numeric) -> _Numeric:
-    """Spillover efficiency η(ν) [dimensionless]; 0 outside ``ETA_VALID_GHZ``.
-
-    Accepts a scalar/ndarray (fit path) or a ``DataArray`` (reconstruction);
-    the boolean-mask multiply keeps xarray dim semantics intact where
-    ``np.where`` would not.
-    """
+    """Spillover efficiency η(ν) [dimensionless]; 0 outside ``ETA_VALID_GHZ``."""
     nu_GHz = freq_Hz / 1e9
-    c2, c1, c0 = ETA_POLY_COEF
-    eta = c2 * nu_GHz**2 + c1 * nu_GHz + c0
-    lo, hi = ETA_VALID_GHZ
-    return eta * ((nu_GHz >= lo) & (nu_GHz <= hi))
+    eta = 0.0 * nu_GHz
+    last = len(ETA_BANDS) - 1
+    for i, (_, lo, hi, coef) in enumerate(ETA_BANDS):
+        val = 0.0 * nu_GHz
+        for c in coef:
+            val = val * nu_GHz + c
+        upper = (nu_GHz <= hi) if i == last else (nu_GHz < hi)
+        eta = eta + val * ((nu_GHz >= lo) & upper)
+    return eta
 
 
 def spillover_tsys(

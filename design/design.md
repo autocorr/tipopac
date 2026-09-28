@@ -369,7 +369,7 @@ Attrs
   open_meteo_query    : str  (JSON; provenance: lat, lon, time, endpoint, model; absent when unused)
   cloud_cover_query   : str  (JSON; same fields, for the GFS cloud-cover call; absent when unused)
   spillover_model     : str              (η(ν) model label; absent when the term is off)
-  spillover_eta_coef  : list[float]      (η(ν) polynomial coefficients; same)
+  spillover_eta_coef  : str  (JSON; per-band η(ν) ranges and coefficients; absent when the term is off)
   n_encoder_glitches  : int              (pointing samples repaired by the reader despike, §3)
   shadow_tolerance_m  : float            (tolerance of the shadow flagging, §8; absent when off)
 ```
@@ -592,15 +592,14 @@ antenna sidelobes unattenuated by the sky, adding a Tsys term
 `η(ν)·k2nt(T_surf,ν)·airmass` that a naive fit absorbs into `tau_zenith`.
 Rather than de-bias post-hoc, Stage A carries this term *inside* the model
 (§5.1, §5.3): `η(ν)` is the stored, sampling-independent spillover efficiency
-(`spillover.ETA_POLY_COEF`, a quadratic in ν over the full 4–50 GHz
-validity range, 0 outside — edges less constrained), and the fit supplies each scan's airmass
-integral, so the emergent δτ is sampling-independent by construction. η was
-derived from the fitted-τ excess `tau_zenith − am(hrrr_pwv)`, 1-GHz binned over
-76 `THIG0007_wide_CXUKAQ` epochs and curvature-corrected to remove the
-elevation-sampling dependence; it runs ≈0.47 % at 4 GHz to 0.14 % at 50 GHz.
-That reference used amwrap < 0.2.0, whose water over-count cancelled against
-the closure PWV; keep η, and re-derive it only with the PWV-floated closure,
-never against `am(hrrr_pwv)`.
+(`spillover.ETA_BANDS`, one polynomial per receiver band — quadratic in C
+and X, linear in Ku/K/Ka/Q — over 3.9–50.5 GHz, 0 outside), and the fit supplies each scan's airmass
+integral, so the emergent δτ is sampling-independent by construction. η falls
+within each band and steps up at each band edge, from ≈0.9 % at 4 GHz to
+≈0.03 % at 50 GHz. It was derived from a joint fit of per-group PWV and η over
+96 cloud-free `wide_CXUKAQ` executions with amwrap 0.2.1; the Q value also
+absorbs any am O₂-wing error. Re-derive η only with PWV floated, never against
+`am(hrrr_pwv)`.
 `tau_zenith` is therefore spillover-free at the Stage-A output and Stage B
 anchors PWV on it directly — no add-back. The term is `∝ airmass` and τ-independent, i.e. a fixed additive
 offset (no new fit parameter, `dpred/dτ` unchanged). The `tipopac(...,

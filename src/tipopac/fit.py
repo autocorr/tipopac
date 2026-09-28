@@ -27,7 +27,7 @@ from scipy.optimize import least_squares
 from tipopac.defaults import DEFAULT_SPILLOVER_MODEL
 from tipopac.physics import T_CMB, k2nt, mean_radiating_T
 from tipopac.schema import surface_T_mean
-from tipopac.spillover import ETA_MODEL_NAME, ETA_POLY_COEF, spillover_tsys
+from tipopac.spillover import ETA_MODEL_NAME, eta_bands_json, spillover_tsys
 
 __all__ = ["fit_dataset", "valid_samples"]
 
@@ -223,7 +223,7 @@ def fit_dataset(
     ds.attrs["mode"] = mode
     if spillover_model:
         ds.attrs["spillover_model"] = ETA_MODEL_NAME
-        ds.attrs["spillover_eta_coef"] = list(ETA_POLY_COEF)
+        ds.attrs["spillover_eta_coef"] = eta_bands_json()
     else:
         ds.attrs.pop("spillover_model", None)
         ds.attrs.pop("spillover_eta_coef", None)

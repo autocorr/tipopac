@@ -76,10 +76,11 @@ $$
 T_\mathrm{spill}(z) = \eta(\nu)\,\mathrm{k2nt}(T_\mathrm{surf},\nu)\,\frac{1}{\cos z}.
 $$
 
-$\eta(\nu)$ is the stored **spillover efficiency** — a quadratic in $\nu$
-running from $\approx 0.47\,\%$ at 4 GHz to $\approx 0.14\,\%$ at 50 GHz,
-and zero outside that range. It was derived from cross-band closure against
-a forward-model atmosphere rather than from the tipping curves themselves.
+$\eta(\nu)$ is the stored **spillover efficiency** — one polynomial in $\nu$
+per receiver band, falling within each band from $\approx 0.9\,\%$ at 4 GHz
+to $\approx 0.03\,\%$ at 50 GHz, and zero outside 3.9–50.5 GHz. It was
+derived from a joint fit of PWV and $\eta$ over many executions against a
+forward-model atmosphere.
 
 Carrying the term inside the model, rather than correcting the opacity
 afterwards, matters in two ways. It does not depend on $\tau$, so it shifts

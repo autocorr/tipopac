@@ -8,6 +8,7 @@ import xarray as xr
 from scipy.optimize import least_squares
 
 from tipopac import physics, schema
+from tipopac.spillover import ETA_MODEL_NAME
 from tipopac.tcal import _anchor_fit, _wls, solve_tcal
 
 
@@ -270,6 +271,6 @@ def test_solve_tcal_spillover_enters_the_numerator() -> None:
     c_off = ds["tcal_fit"].values.copy()
 
     ds2 = _make_stage_c_ds()
-    ds2.attrs["spillover_model"] = "eta_poly_v1"
+    ds2.attrs["spillover_model"] = ETA_MODEL_NAME
     solve_tcal(ds2)
     assert not np.allclose(c_off, ds2["tcal_fit"].values, rtol=1e-4)

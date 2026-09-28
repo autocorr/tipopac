@@ -3,34 +3,59 @@
 from __future__ import annotations
 
 import inspect
+import json
 
 import numpy as np
 import xarray as xr
 
 from tipopac.physics import k2nt, predicted_tsys
 from tipopac.spillover import (
+    ETA_BANDS,
     ETA_MODEL_NAME,
-    ETA_POLY_COEF,
     ETA_VALID_GHZ,
+    eta_bands_json,
     eta_of_nu,
     spillover_tsys,
 )
 
+_BAND = {name: coef for name, _, _, coef in ETA_BANDS}
 
-def test_eta_of_nu_matches_quadratic_in_range() -> None:
-    """η(ν) equals the stored quadratic inside the trusted band."""
-    c2, c1, c0 = ETA_POLY_COEF
-    for nu_GHz in (4.0, 12.0, 22.0, 33.0, 45.0, 50.0):
-        expected = c2 * nu_GHz**2 + c1 * nu_GHz + c0
-        got = float(eta_of_nu(nu_GHz * 1e9))
-        assert got == expected
+
+def _eval(name: str, nu_GHz: float) -> float:
+    return float(np.polyval(_BAND[name], nu_GHz))
+
+
+def test_eta_of_nu_matches_band_polynomial_at_centre() -> None:
+    """η(ν) equals each band's polynomial at the band centre."""
+    for name, lo, hi, _ in ETA_BANDS:
+        nu = 0.5 * (lo + hi)
+        np.testing.assert_allclose(
+            float(eta_of_nu(nu * 1e9)), _eval(name, nu), rtol=1e-12
+        )
+
+
+def test_eta_of_nu_first_window_uses_own_band() -> None:
+    """The x.988 GHz first window of each band takes that band's polynomial."""
+    for name, lo, _, _ in ETA_BANDS[1:]:
+        nu = np.floor(lo) + 0.988
+        np.testing.assert_allclose(
+            float(eta_of_nu(nu * 1e9)), _eval(name, nu), rtol=1e-12
+        )
+
+
+def test_eta_of_nu_steps_up_at_band_edges() -> None:
+    """η rises across the Ku→K and K→Ka edges."""
+    for below, above in ((17.884, 17.988), (26.4, 26.5)):
+        assert float(eta_of_nu(above * 1e9)) > float(eta_of_nu(below * 1e9))
 
 
 def test_eta_of_nu_zero_outside_range() -> None:
-    """η→0 below 4 GHz and above 50 GHz (edges of the JSON validity range)."""
+    """η→0 below 3.9 GHz and above 50.5 GHz."""
     lo, hi = ETA_VALID_GHZ
+    assert (lo, hi) == (3.9, 50.5)
     for nu_GHz in (3.5, lo - 0.01, hi + 0.01, 60.0):
         assert float(eta_of_nu(nu_GHz * 1e9)) == 0.0
+    assert float(eta_of_nu(hi * 1e9)) == _eval("Q", hi)
 
 
 def test_eta_of_nu_vectorized() -> None:
@@ -39,6 +64,23 @@ def test_eta_of_nu_vectorized() -> None:
     eta = eta_of_nu(freqs)
     assert eta[0] == 0.0 and eta[4] == 0.0
     assert np.all(eta[1:4] > 0.0)
+
+
+def test_eta_of_nu_dataarray_keeps_dims() -> None:
+    """A DataArray input keeps its dims and coords."""
+    freq = xr.DataArray([6e9, 22e9, 45e9], dims="spw", coords={"spw": [0, 1, 2]})
+    eta = eta_of_nu(freq)
+    assert isinstance(eta, xr.DataArray)
+    assert eta.dims == ("spw",)
+    np.testing.assert_allclose(eta.values, eta_of_nu(freq.values), rtol=1e-12)
+
+
+def test_eta_bands_json_round_trips() -> None:
+    """eta_bands_json() parses back to ETA_BANDS."""
+    parsed = json.loads(eta_bands_json())
+    assert list(parsed) == [name for name, *_ in ETA_BANDS]
+    for name, lo, hi, coef in ETA_BANDS:
+        assert parsed[name] == {"range_GHz": [lo, hi], "coef": list(coef)}
 
 
 def test_spillover_tsys_formula() -> None:

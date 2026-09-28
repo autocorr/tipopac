@@ -445,12 +445,13 @@ def test_fit_tcal_solve_spillover_effect_and_attrs() -> None:
     """Default tcal_solve path: the in-fit spillover term affects the fit and logs attrs.
 
     Exercises fit_dataset → _build_global_tasks → _global_worker → _screen_antenna
-    at 22 GHz (inside the trusted band). The fixed η·Bg·airmass term perturbs the
+    at 22 GHz. The fixed η·Bg·airmass term perturbs the
     solution; direction is not asserted because it is partly absorbed by the free
     per-antenna `c` (the spillover↔c degeneracy — modeling the term is what stops
-    spillover leaking into `c` on real data). Off at 10 GHz (outside the band) is
-    a no-op, covered by the other tcal_solve tests.
+    spillover leaking into `c` on real data).
     """
+    import json
+
     from tipopac.spillover import ETA_MODEL_NAME
 
     ds_on = _make_tcal_ds(tau0=0.10, freq_Hz=22e9, noise_K=0.0)
@@ -462,7 +463,7 @@ def test_fit_tcal_solve_spillover_effect_and_attrs() -> None:
     tau_off = float(ds_off["tau_zenith"].values[0, 0, 0])
     assert abs(tau_on - tau_off) > 1e-3  # the term has a real effect on the fit
     assert ds_on.attrs["spillover_model"] == ETA_MODEL_NAME
-    assert list(ds_on.attrs["spillover_eta_coef"])  # non-empty
+    assert len(json.loads(ds_on.attrs["spillover_eta_coef"])) == 6
     assert "spillover_model" not in ds_off.attrs
 
 
