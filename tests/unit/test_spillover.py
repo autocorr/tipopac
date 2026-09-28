@@ -34,18 +34,22 @@ def test_eta_of_nu_matches_band_polynomial_at_centre() -> None:
         )
 
 
-def test_eta_of_nu_first_window_uses_own_band() -> None:
-    """The x.988 GHz first window of each band takes that band's polynomial."""
-    for name, lo, _, _ in ETA_BANDS[1:]:
-        nu = np.floor(lo) + 0.988
+def test_eta_of_nu_edge_windows_use_own_band() -> None:
+    """The first (x.051 GHz) and last (x.947 GHz) spw centres keep their band."""
+    for (prev, _, _, _), (name, lo, _, _) in zip(ETA_BANDS[:-1], ETA_BANDS[1:]):
+        first, last = np.ceil(lo) + 0.051, np.ceil(lo) - 1 + 0.947
         np.testing.assert_allclose(
-            float(eta_of_nu(nu * 1e9)), _eval(name, nu), rtol=1e-12
+            float(eta_of_nu(first * 1e9)), _eval(name, first), rtol=1e-12
         )
+        if last < lo:
+            np.testing.assert_allclose(
+                float(eta_of_nu(last * 1e9)), _eval(prev, last), rtol=1e-12
+            )
 
 
 def test_eta_of_nu_steps_up_at_band_edges() -> None:
     """η rises across the Ku→K and K→Ka edges."""
-    for below, above in ((17.884, 17.988), (26.4, 26.5)):
+    for below, above in ((17.947, 18.051), (26.4, 26.5)):
         assert float(eta_of_nu(above * 1e9)) > float(eta_of_nu(below * 1e9))
 
 

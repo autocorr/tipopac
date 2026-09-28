@@ -22,6 +22,31 @@ from tests.conftest import MS_PATH, SDM_PATH
 # ---------------------------------------------------------------------------
 
 
+def test_read_spectral_window_returns_spw_centre() -> None:
+    from types import SimpleNamespace
+
+    from tipopac.readers.sdm import _read_spectral_window
+
+    rows = [
+        SimpleNamespace(
+            spectralWindowId=f"SpectralWindow_{i}",
+            name=name,
+            refFreq=start,
+            chanFreqStart=start,
+            chanFreqStep=2e6,
+            numChan=64,
+            totBandwidth=128e6,
+            netSideband=sb,
+        )
+        for i, (name, start, sb) in enumerate(
+            [("EVLA_K#A0C0#0", 20.988e9, "USB"), ("EVLA_X#B0D0#1", 7.988e9, "LSB")]
+        )
+    ]
+    freq, bw, _, _ = _read_spectral_window({"SpectralWindow": rows})
+    np.testing.assert_allclose(freq, [21.051e9, 8.051e9])
+    np.testing.assert_allclose(bw, [128e6, 128e6])
+
+
 def test_supports_rejects_plain_directory(tmp_path: Path) -> None:
     from tipopac.readers.sdm import SDMReader
 

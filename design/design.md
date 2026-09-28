@@ -244,7 +244,7 @@ contract.
 | --------------------------------------------------------- | -------------------------- | ------------------------------------------------------------------- |
 | `ANTENNA.NAME`                                            | `Antenna.xml`              | `sdm['Antenna'][i].name`                                            |
 | `ANTENNA.POSITION`                                        | `Station.xml`              | `station.position`, ITRF metres, via each antenna's `stationId`      |
-| `SPECTRAL_WINDOW.REF_FREQUENCY/TOTAL_BANDWIDTH/NAME`      | `SpectralWindow.xml`       | `sdm['SpectralWindow'][spw_id]`; `NAME`/`<name>` carries the band label |
+| `SPECTRAL_WINDOW.CHAN_FREQ/TOTAL_BANDWIDTH/NAME`          | `SpectralWindow.xml`       | `sdm['SpectralWindow'][spw_id]`; centre = mean `CHAN_FREQ` = `chanFreqStart + chanFreqStep·(numChan−1)/2`; `NAME`/`<name>` carries the band label |
 | `ANTENNA.DISH_DIAMETER`                                   | `Antenna.xml`              | `dishDiameter`, metres                                              |
 | `POINTING.TIME/ENCODER`                                   | `Pointing.xml`             | `_fastbin.unpack_pointing`, sdmpy fallback; encoder AZELGEO az and el |
 | `SYSPOWER.TIME/SWITCHED_DIFF/SWITCHED_SUM`                | `SysPower.xml`             | `_fastbin.unpack_syspower`, sdmpy fallback                          |
@@ -286,7 +286,7 @@ Dimensions
   group          (n_groups,)        int        Stage-B time group (§6); post-fit only
 
 Coords
-  frequency(spw)                   Hz             spw reference frequency
+  frequency(spw)                   Hz             spw centre (mean channel frequency)
   bandwidth(spw)                   Hz             spw total bandwidth
   band(spw)                        str (U4)       VLA receiver band label ("Ku","K","Ka","Q","X","C","S","L","P","4")
   antenna_position(antenna, xyz)   m              ITRF X, Y, Z
@@ -593,7 +593,8 @@ antenna sidelobes unattenuated by the sky, adding a Tsys term
 Rather than de-bias post-hoc, Stage A carries this term *inside* the model
 (§5.1, §5.3): `η(ν)` is the stored, sampling-independent spillover efficiency
 (`spillover.ETA_BANDS`, one polynomial per receiver band — quadratic in C
-and X, linear in Ku/K/Ka/Q — over 3.9–50.5 GHz, 0 outside), and the fit supplies each scan's airmass
+and X, linear in Ku/K/Ka/Q — over 3.9–50.5 GHz, 0 outside; the edges at 8, 12,
+18, 26.47 and 39.97 GHz fall between adjacent bands' spw centres), and the fit supplies each scan's airmass
 integral, so the emergent δτ is sampling-independent by construction. η falls
 within each band (flat in lower X) and steps up at every band edge but C→X,
 from ≈0.9 % at 4 GHz to ≈0.03 % at 50 GHz. It was derived from a joint fit of per-group PWV and η over

@@ -170,13 +170,19 @@ def _read_antenna(path: Path) -> tuple[list[str], np.ndarray, np.ndarray]:
 def _read_spectral_window(
     path: Path,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Return (ref_frequency, total_bandwidth, band_labels) for all SPWs."""
+    """Return (centre_frequency, total_bandwidth, band_labels) for all SPWs.
+
+    The centre is the mean channel frequency; REF_FREQUENCY is the first channel.
+    """
     _table = import_casatools().table
 
     tb = _table()
     try:
         tb.open(str(path / "SPECTRAL_WINDOW"))
-        freq = tb.getcol("REF_FREQUENCY").copy()
+        freq = np.array(
+            [float(np.mean(tb.getcell("CHAN_FREQ", i))) for i in range(tb.nrows())],
+            dtype=np.float64,
+        )
         bw = tb.getcol("TOTAL_BANDWIDTH").copy()
         names = tb.getcol("NAME")
     finally:

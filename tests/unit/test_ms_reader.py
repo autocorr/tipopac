@@ -22,6 +22,42 @@ pytestmark = pytest.mark.needs_ms
 # ---------------------------------------------------------------------------
 
 
+def test_read_spectral_window_returns_spw_centre(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from tipopac.readers import ms as ms_module
+
+    chan = [20.988e9 + 2e6 * np.arange(64), 49.884e9 + 2e6 * np.arange(32)]
+    cols = {
+        "REF_FREQUENCY": np.array([c[0] for c in chan]),
+        "TOTAL_BANDWIDTH": np.array([128e6, 64e6]),
+        "NAME": ["EVLA_K#A0C0#0", "EVLA_Q#B0D0#1"],
+    }
+
+    class _Table:
+        def open(self, path: str) -> None: ...
+
+        def nrows(self) -> int:
+            return len(chan)
+
+        def getcol(self, name: str):
+            return cols[name]
+
+        def getcell(self, name: str, row: int) -> np.ndarray:
+            assert name == "CHAN_FREQ"
+            return chan[row]
+
+        def close(self) -> None: ...
+
+    monkeypatch.setattr(
+        ms_module, "import_casatools", lambda: SimpleNamespace(table=_Table)
+    )
+    freq, _, _ = ms_module._read_spectral_window(Path("synth.ms"))
+    np.testing.assert_allclose(freq, [21.051e9, 49.915e9])
+
+
 def test_supports_rejects_plain_directory(tmp_path: Path) -> None:
     from tipopac.readers.ms import MSReader
 

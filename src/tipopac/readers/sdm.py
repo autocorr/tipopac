@@ -223,12 +223,19 @@ def _read_antenna(
 def _read_spectral_window(
     sdm: Any,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, int]]:
-    """Return (ref_frequency, total_bandwidth, band_labels, spw_id_to_idx).
+    """Return (centre_frequency, total_bandwidth, band_labels, spw_id_to_idx).
 
-    spw_id_to_idx maps 'SpectralWindow_N' → row index.
+    The centre is the mean channel frequency; ``refFreq`` is the first
+    channel. spw_id_to_idx maps 'SpectralWindow_N' → row index.
     """
     spw_rows = list(sdm["SpectralWindow"])  # type: ignore[index]
-    freq = np.array([float(s.refFreq) for s in spw_rows], dtype=np.float64)
+    freq = np.array(
+        [
+            float(s.chanFreqStart) + float(s.chanFreqStep) * (int(s.numChan) - 1) / 2
+            for s in spw_rows
+        ],
+        dtype=np.float64,
+    )
     bw = np.array([float(s.totBandwidth) for s in spw_rows], dtype=np.float64)
     bands = np.array(
         [band_for_spw_name(str(s.name)) for s in spw_rows],
