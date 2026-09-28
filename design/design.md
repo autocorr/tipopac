@@ -595,8 +595,8 @@ Rather than de-bias post-hoc, Stage A carries this term *inside* the model
 (`spillover.ETA_BANDS`, one polynomial per receiver band — quadratic in C
 and X, linear in Ku/K/Ka/Q — over 3.9–50.5 GHz, 0 outside), and the fit supplies each scan's airmass
 integral, so the emergent δτ is sampling-independent by construction. η falls
-within each band and steps up at each band edge, from ≈0.9 % at 4 GHz to
-≈0.03 % at 50 GHz. It was derived from a joint fit of per-group PWV and η over
+within each band (flat in lower X) and steps up at every band edge but C→X,
+from ≈0.9 % at 4 GHz to ≈0.03 % at 50 GHz. It was derived from a joint fit of per-group PWV and η over
 96 cloud-free `wide_CXUKAQ` executions with amwrap 0.2.1; the Q value also
 absorbs any am O₂-wing error. Re-derive η only with PWV floated, never against
 `am(hrrr_pwv)`.
