@@ -415,18 +415,18 @@ def _jac_tcal(
     return _sp.csr_matrix(J)
 
 
-def _tau_err_from_jac(
+def _param_cov(
     jac: "np.ndarray | _sp.csr_matrix",
     residuals: np.ndarray,
     n_params: int,
-) -> float:
-    """Return τ error (last parameter) from σ-weighted Jacobian and residuals.
+) -> np.ndarray:
+    """Return the parameter covariance from σ-weighted Jacobian and residuals.
 
     Residuals and Jacobian are already divided by per-sample σ_Tsys, so JᵀJ
-    is the inverse covariance up to a goodness-of-fit factor. The diagonal
-    element for τ (last param) gives σ_τ. A `sigma2 = Σr²/(n−p)` factor is
-    retained as a goodness-of-fit inflator — equals reduced χ² when σ is
-    well-calibrated, ≥1 otherwise.
+    is the inverse covariance up to a goodness-of-fit factor. A
+    `sigma2 = Σr²/(n−p)` factor is retained as a goodness-of-fit inflator —
+    equals reduced χ² when σ is well-calibrated, ≥1 otherwise. All-NaN when
+    the fit has no spare degrees of freedom or a zero Jacobian.
 
     Note: scipy's `loss="soft_l1"` returns the unscaled Jacobian; we compute
     covariance under the L2 norm here. For samples with |r̃| ≪ f_scale this
@@ -441,17 +441,22 @@ def _tau_err_from_jac(
         jac_dense: np.ndarray = np.asarray(cast(_sp.csr_matrix, jac).toarray())
     else:
         jac_dense = np.asarray(jac)
+    nan_cov = np.full((n_params, n_params), np.nan)
     n_obs = len(residuals)
     if n_obs <= n_params or jac_dense.shape[0] == 0:
-        return float("nan")
+        return nan_cov
     sigma2 = float(np.sum(residuals**2)) / (n_obs - n_params)
     U, s, Vt = np.linalg.svd(jac_dense, full_matrices=False)
     if s[0] == 0.0:
-        return float("nan")
+        return nan_cov
     thresh = np.finfo(float).eps * max(jac.shape) * s[0]
     s_safe = np.where(s > thresh, s, thresh)
-    cov = sigma2 * (Vt.T / s_safe**2) @ Vt
-    return float(np.sqrt(max(cov[-1, -1], 0.0)))
+    return sigma2 * (Vt.T / s_safe**2) @ Vt
+
+
+def _param_err(cov: np.ndarray, i: int) -> float:
+    """σ of parameter *i* from a covariance matrix."""
+    return float(np.sqrt(max(cov[i, i], 0.0)))
 
 
 # Robust-loss control. 4σ residual cutoff for iterative rejection.
@@ -631,7 +636,7 @@ def _screen_antenna(
     if reduced_chi2 > _REDUCED_CHI2_MAX:
         return {"reason": "high_chi2"}
 
-    tau_err_val = _tau_err_from_jac(res.jac, res.fun, 3)
+    tau_err_val = _param_err(_param_cov(res.jac, res.fun, 3), -1)
     poorly_identified = (
         not np.isfinite(tau_err_val)
         or tau0 <= 0.0
@@ -759,7 +764,7 @@ def _fit_global(screens: list[dict]) -> dict:
         return {"reason": "fit_failed"}
 
     tau0 = float(res.x[-1])
-    tau_err_val = _tau_err_from_jac(res.jac, res.fun, n_params)
+    tau_err_val = _param_err(_param_cov(res.jac, res.fun, n_params), -1)
     dof = max(1, len(res.fun) - n_params)
     reduced_chi2 = float(np.sum(res.fun**2)) / dof
     poorly_identified = (
