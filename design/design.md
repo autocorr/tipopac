@@ -656,8 +656,9 @@ average over a window before treating `c` as a Tcal correction.
 
 **Outputs.** `tcal_fit = c·tcal_ref` and `sigma_tcal = σ_c·tcal_ref`,
 both NaN where no estimate was made. `sigma_tcal` finite is the
-measured-ness flag; `physics.predicted_tsys` does not consult it and
-reconstructs unmeasured cells at `c = 1`.
+measured-ness flag. `physics.predicted_tsys` ignores Stage C and rebuilds
+the Stage-A fit at `c = 1`: Stage C's `c` belongs to a different fit (τ
+pinned to the anchor).
 
 Skipped under `independent_tau_solve`: the anchor is fit to that mode's
 `tau_zenith`, so `c` would absorb its opacity bias.

@@ -27,6 +27,8 @@ _K: float = 1.3806e-23  # J/K
 
 T_CMB: float = 2.725  # K (Fixsen 2009)
 
+_C_EQUALS_ONE_MODES: frozenset[str] = frozenset({"independent_tau", "tau_per_antenna"})
+
 
 def k2nt(T_K: _Numeric, nu_Hz: _Numeric) -> _Numeric:
     """Nyquist-correct kinetic temperature to noise temperature.
@@ -63,10 +65,12 @@ def predicted_tsys(
 ) -> xr.DataArray:
     """xarray-aware Tsys reconstruction: ``(T0 + Tcmb·e^−τa + Twmt·(1−e^−τa) + spill) / c``.
 
-    Uses fitted ``T0``, ``tau_zenith``, ``Twmt``, ``tcal_fit``, and ``tcal_ref``
-    persisted on the dataset, with ``c = tcal_fit / tcal_ref`` (≡ 1 in
-    ``tau_per_antenna`` mode where ``tcal_fit == tcal_ref``). With
-    ``z_deg=None`` the per-sample ``ds["zenith_angle"]`` is used and the
+    Rebuilds the Stage-A fit from the persisted ``T0``, ``tau_zenith`` and
+    ``Twmt``. Under ``independent_tau_solve`` the joint fit's scale
+    ``c = tcal_fit / tcal_ref`` applies. Under ``independent_tau`` Stage A
+    fits with ``c ≡ 1``, so ``c = 1`` here: the Stage-C ``tcal_fit`` comes from
+    a different fit (τ pinned to the anchor) and does not describe this model.
+    With ``z_deg=None`` the per-sample ``ds["zenith_angle"]`` is used and the
     result has shape ``(scan, antenna, spw, polarization, time)``; pass a
     1-D DataArray (e.g. ``dims=("z",)``) for a dense-grid overlay.
 
@@ -83,8 +87,10 @@ def predicted_tsys(
     """
     if z_deg is None:
         z_deg = ds["zenith_angle"]
-    c = ds["tcal_fit"] / ds["tcal_ref"]
-    c = c.where(np.isfinite(c) & (c > 0), 1.0)
+    c: xr.DataArray | float = 1.0
+    if ds.attrs.get("mode") not in _C_EQUALS_ONE_MODES:
+        ratio = ds["tcal_fit"] / ds["tcal_ref"]
+        c = ratio.where(np.isfinite(ratio) & (ratio > 0), 1.0)
     transp = np.exp(-ds["tau_zenith"] / np.cos(np.deg2rad(z_deg)))
     tcmb = k2nt(T_CMB, ds["frequency"])
     pred = ds["T0"] + tcmb * transp + ds["Twmt"] * (1.0 - transp)

@@ -274,3 +274,30 @@ def test_solve_tcal_spillover_enters_the_numerator() -> None:
     ds2.attrs["spillover_model"] = ETA_MODEL_NAME
     solve_tcal(ds2)
     assert not np.allclose(c_off, ds2["tcal_fit"].values, rtol=1e-4)
+
+
+def _with_stage_a(ds: xr.Dataset) -> xr.Dataset:
+    """Add the Stage-A vars that predicted_tsys reads."""
+    dims = ("scan", "antenna", "spw", "polarization")
+    shape = tuple(ds.sizes[d] for d in dims)
+    return ds.assign(
+        T0=(dims, np.full(shape, 50.0, dtype=np.float32)),
+        tau_zenith=(dims[:3], np.full(shape[:3], _TAU, dtype=np.float32)),
+    )
+
+
+def test_predicted_tsys_ignores_the_stage_c_scale() -> None:
+    """Under independent_tau, Stage C's c does not rescale the Stage-A model."""
+    ds = _with_stage_a(_make_stage_c_ds(c_true=1.2))
+    before = physics.predicted_tsys(ds)
+    solve_tcal(ds)
+    assert not np.allclose(ds["tcal_fit"].values, _TCAL_REF)
+    xr.testing.assert_allclose(physics.predicted_tsys(ds), before)
+
+
+def test_predicted_tsys_applies_the_joint_fit_scale() -> None:
+    """Under independent_tau_solve, the joint fit's c divides the model."""
+    ds = _with_stage_a(_make_stage_c_ds()).assign_attrs(mode="independent_tau_solve")
+    before = physics.predicted_tsys(ds)
+    ds["tcal_fit"] = ds["tcal_fit"] * 1.2
+    xr.testing.assert_allclose(physics.predicted_tsys(ds), before / 1.2)
