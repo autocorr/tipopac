@@ -4,8 +4,9 @@ Public entry point: ``fit_dataset(ds, mode)`` — mutates the dataset in place.
 
 Modes
 -----
-- ``tau_per_antenna``: per-(scan, ant, spw) opacity fit; 3-param LM
-  (τ_z, T0_R, T0_L) per fit.
+- ``tau_per_antenna``: per-(scan, ant, spw) opacity fit; 4-param
+  (T0_R, T0_L, ρ, τ_z) per fit, with per-pol scale c_R = e^{−ρ/2},
+  c_L = e^{+ρ/2}.
 - ``tcal_solve``: per-(scan, spw) joint-across-antennas fit; shared τ_z,
   per-antenna (T0_R, c_R, T0_L, c_L). Sparse Jacobian.
 
@@ -37,6 +38,7 @@ _MIN_SAMPLES: int = 3  # minimum unflagged time samples
 _C_LO: float = 0.5  # Tcal correction multiplier lower bound (physical prior)
 _C_HI: float = 2.0  # Tcal correction multiplier upper bound (physical prior)
 _TAU_HI: float = 1.0  # zenith τ upper bound (physical prior across VLA bands)
+_RHO_MAX: float = float(np.log(8.0))
 
 _ALLOWED_MODES = ("tau_per_antenna", "tcal_solve")
 
@@ -52,7 +54,8 @@ def fit_dataset(
     """Fit tipping curves and write result variables into *ds* in-place.
 
     Adds: ``Tsys``, ``sigma_Tsys``, ``tau_zenith``, ``tau_err``, ``T0``,
-    ``tcal_fit``, ``fit_success``, ``fit_reason``.
+    ``T0_tip``, ``rho``, ``rho_err``, ``tcal_fit``, ``fit_success``,
+    ``fit_reason``.
 
     Parameters
     ----------
@@ -107,6 +110,9 @@ def fit_dataset(
     tau_zenith = np.full((n_scan, n_ant, n_spw), np.nan, dtype=np.float32)
     tau_err = np.full((n_scan, n_ant, n_spw), np.nan, dtype=np.float32)
     T0_out = np.full((n_scan, n_ant, n_spw, n_pol), np.nan, dtype=np.float32)
+    T0_tip_out = np.full((n_scan, n_ant, n_spw, n_pol), np.nan, dtype=np.float32)
+    rho_out = np.full((n_scan, n_ant, n_spw), np.nan, dtype=np.float32)
+    rho_err_out = np.full((n_scan, n_ant, n_spw), np.nan, dtype=np.float32)
     tcal_fit = np.full((n_scan, n_ant, n_spw, n_pol), np.nan, dtype=np.float32)
     fit_success = np.zeros((n_scan, n_ant, n_spw), dtype=bool)
     fit_reason = np.full((n_scan, n_ant, n_spw), "", dtype=object)
@@ -146,8 +152,10 @@ def fit_dataset(
             if reason in ("ok", "poorly_identified"):
                 tau_zenith[i_scan, i_ant, i_spw] = result["tau0"]
                 tau_err[i_scan, i_ant, i_spw] = result["tau_err"]
-                T0_out[i_scan, i_ant, i_spw, 0] = result["T0_R"]
-                T0_out[i_scan, i_ant, i_spw, 1] = result["T0_L"]
+                T0_tip_out[i_scan, i_ant, i_spw, 0] = result["T0_R"]
+                T0_tip_out[i_scan, i_ant, i_spw, 1] = result["T0_L"]
+                rho_out[i_scan, i_ant, i_spw] = result["rho"]
+                rho_err_out[i_scan, i_ant, i_spw] = result["rho_err"]
                 tcal_fit[i_scan, i_ant, i_spw, 0] = tcal_ref_vals[i_ant, i_spw, 0]
                 tcal_fit[i_scan, i_ant, i_spw, 1] = tcal_ref_vals[i_ant, i_spw, 1]
     else:
@@ -204,18 +212,23 @@ def fit_dataset(
                     fit_reason[i_scan, i_ant, i_spw] = screen_reasons[i_ant]
 
             for j, i_ant in enumerate(passing_idx):
+                c_R = global_result["c_R"][j]
+                c_L = global_result["c_L"][j]
                 T0_out[i_scan, i_ant, i_spw, 0] = global_result["T0_R"][j]
                 T0_out[i_scan, i_ant, i_spw, 1] = global_result["T0_L"][j]
-                tcal_fit[i_scan, i_ant, i_spw, 0] = (
-                    global_result["c_R"][j] * tcal_ref_vals[i_ant, i_spw, 0]
-                )
-                tcal_fit[i_scan, i_ant, i_spw, 1] = (
-                    global_result["c_L"][j] * tcal_ref_vals[i_ant, i_spw, 1]
-                )
+                rho_out[i_scan, i_ant, i_spw] = np.log(c_L / c_R)
+                tcal_fit[i_scan, i_ant, i_spw, 0] = c_R * tcal_ref_vals[i_ant, i_spw, 0]
+                tcal_fit[i_scan, i_ant, i_spw, 1] = c_L * tcal_ref_vals[i_ant, i_spw, 1]
+            T0_tip_out[i_scan, :, i_spw] = T0_out[i_scan, :, i_spw]
 
     ds["tau_zenith"] = (("scan", "antenna", "spw"), tau_zenith)
     ds["tau_err"] = (("scan", "antenna", "spw"), tau_err)
+    if mode == "tau_per_antenna":
+        T0_out = T0_tip_out.copy()
     ds["T0"] = (("scan", "antenna", "spw", "polarization"), T0_out)
+    ds["T0_tip"] = (("scan", "antenna", "spw", "polarization"), T0_tip_out)
+    ds["rho"] = (("scan", "antenna", "spw"), rho_out)
+    ds["rho_err"] = (("scan", "antenna", "spw"), rho_err_out)
     ds["tcal_fit"] = (("scan", "antenna", "spw", "polarization"), tcal_fit)
     ds["Twmt"] = (("scan", "spw"), twmt_out)
     ds["fit_success"] = (("scan", "antenna", "spw"), fit_success)
@@ -312,7 +325,7 @@ def _compute_twmt_grid(
     return out.astype(np.float32)
 
 
-def _residuals(
+def _residuals_gauge(
     p: np.ndarray,
     z: np.ndarray,
     tsys_R: np.ndarray,
@@ -323,15 +336,21 @@ def _residuals(
     Tcmb: float = 0.0,
     spill: np.ndarray | float = 0.0,
 ) -> np.ndarray:
-    """σ-weighted concatenated residuals for tau_per_antenna: [R..., L...].
+    """σ-weighted tau_per_antenna residuals [R..., L...] for p = [T0_R, T0_L, ρ, τ].
 
-    ``spill`` is the fixed (τ-independent) spillover term aligned to ``z``.
+    Model: Tsys_p = (T0_p + Tcmb·e^{−τ/cos z} + Twmt·(1−e^{−τ/cos z}) + spill) / c_p
+    with c_R = e^{−ρ/2}, c_L = e^{+ρ/2}. ``spill`` is the fixed
+    (τ-independent) spillover term aligned to ``z``.
     """
-    T0_R, T0_L, tau0 = p
+    T0_R, T0_L, rho, tau0 = p
     transp = np.exp(-tau0 / np.cos(np.deg2rad(z)))
     pred = Tcmb * transp + Twmt * (1.0 - transp) + spill
+    g = np.exp(0.5 * rho)
     return np.concatenate(
-        [(tsys_R - (T0_R + pred)) / sigma_R, (tsys_L - (T0_L + pred)) / sigma_L]
+        [
+            (tsys_R - (T0_R + pred) * g) / sigma_R,
+            (tsys_L - (T0_L + pred) / g) / sigma_L,
+        ]
     )
 
 
@@ -515,8 +534,9 @@ def _screen_antenna(
 
     Returns {"reason": "ok" | "poorly_identified", "z_c", "tsys_R_c",
              "tsys_L_c", "sigma_R_c", "sigma_L_c", "spill_c", "Twmt", "T0_R",
-             "T0_L", "tau0", "tau_err", "jac", "fun", "reduced_chi2"} on
-    numerical success. Returns {"reason": <code>} on early failure.
+             "T0_L", "rho", "rho_err", "tau0", "tau_err", "jac", "fun",
+             "reduced_chi2"} on numerical success. Returns {"reason": <code>}
+    on early failure.
     """
     valid = valid_samples(
         tsys_R_all, tsys_L_all, sigma_R_all, sigma_L_all, flag_R, flag_L
@@ -556,6 +576,7 @@ def _screen_antenna(
     # intercept is not spillover-inflated (init only; the residual term carries
     # the correctness).
     airmass = 1.0 / np.cos(np.deg2rad(z_v))
+    rho_init = 0.0
     if float(np.ptp(airmass)) < 1e-6:
         # No airmass leverage (flat tipping); fall back to sample mean. The
         # identifiability check below will flag this as poorly_identified.
@@ -565,14 +586,26 @@ def _screen_antenna(
         try:
             pR = np.polyfit(airmass, tsys_R_v - spill_v, 1)
             pL = np.polyfit(airmass, tsys_L_v - spill_v, 1)
-            T0_R_init = float(np.clip(pR[1], 0.0, _TR_UPPER))
-            T0_L_init = float(np.clip(pL[1], 0.0, _TR_UPPER))
+            if pR[0] > 0.0 and pL[0] > 0.0:
+                rho_init = float(
+                    np.clip(np.log(pR[0] / pL[0]), -0.9 * _RHO_MAX, 0.9 * _RHO_MAX)
+                )
+            T0_R_init = float(np.clip(pR[1] * np.exp(-0.5 * rho_init), 0.0, _TR_UPPER))
+            T0_L_init = float(np.clip(pL[1] * np.exp(0.5 * rho_init), 0.0, _TR_UPPER))
         except (np.linalg.LinAlgError, ValueError):
             T0_R_init, T0_L_init = 50.0, 50.0
     tau_init = 0.05  # provisional; replaced by am-derived value in Task #4
 
-    p0 = [T0_R_init, T0_L_init, min(tau_init, max(tau_upper * 0.5, 1e-3))]
-    bounds = ([0.0, 0.0, 0.0], [_TR_UPPER, _TR_UPPER, tau_upper])
+    p0 = [
+        T0_R_init,
+        T0_L_init,
+        rho_init,
+        min(tau_init, max(tau_upper * 0.5, 1e-3)),
+    ]
+    bounds = (
+        [0.0, 0.0, -_RHO_MAX, 0.0],
+        [_TR_UPPER, _TR_UPPER, _RHO_MAX, tau_upper],
+    )
 
     # iterative-rejection loop: refit, drop samples with χ² > 16 (=4σ), repeat
     mask = np.ones(len(z_v), dtype=bool)
@@ -584,7 +617,7 @@ def _screen_antenna(
             return {"reason": "too_few_samples"}
         try:
             res = least_squares(
-                _residuals,
+                _residuals_gauge,
                 p0,
                 args=(
                     z_v[mask],
@@ -622,7 +655,7 @@ def _screen_antenna(
         p0 = list(map(float, res.x))
 
     assert res is not None
-    T0_R, T0_L, tau0 = (float(v) for v in res.x)
+    T0_R, T0_L, rho, tau0 = (float(v) for v in res.x)
 
     z_c = z_v[fit_mask]
     tsys_R_c = tsys_R_v[fit_mask]
@@ -631,12 +664,13 @@ def _screen_antenna(
     sigma_L_c = sigma_L_v[fit_mask]
     spill_c = spill_v[fit_mask]
     n_data = len(res.fun)
-    dof = max(1, n_data - 3)
+    dof = max(1, n_data - 4)
     reduced_chi2 = float(np.sum(res.fun**2)) / dof
     if reduced_chi2 > _REDUCED_CHI2_MAX:
         return {"reason": "high_chi2"}
 
-    tau_err_val = _param_err(_param_cov(res.jac, res.fun, 3), -1)
+    cov = _param_cov(res.jac, res.fun, 4)
+    tau_err_val = _param_err(cov, -1)
     poorly_identified = (
         not np.isfinite(tau_err_val)
         or tau0 <= 0.0
@@ -656,6 +690,8 @@ def _screen_antenna(
         "Tcmb": Tcmb,
         "T0_R": T0_R,
         "T0_L": T0_L,
+        "rho": rho,
+        "rho_err": _param_err(cov, 2),
         "tau0": tau0,
         "tau_err": tau_err_val,
         "jac": res.jac,
@@ -706,6 +742,8 @@ def _fit_tau_per_antenna(
         "tau_err": sc["tau_err"],
         "T0_R": sc["T0_R"],
         "T0_L": sc["T0_L"],
+        "rho": sc["rho"],
+        "rho_err": sc["rho_err"],
     }
 
 
@@ -731,13 +769,12 @@ def _fit_global(screens: list[dict]) -> dict:
     spill_list = [s["spill_c"] for s in screens]
 
     tau_init = float(np.median([s["tau0"] for s in screens]))
-    T0_R_init = [float(s["T0_R"]) for s in screens]
-    T0_L_init = [float(s["T0_L"]) for s in screens]
-
     n_params = 4 * N + 1
     p0 = []
-    for k in range(N):
-        p0.extend([T0_R_init[k], 1.0, T0_L_init[k], 1.0])
+    for s in screens:
+        c_R0 = float(np.clip(np.exp(-0.5 * s["rho"]), _C_LO, _C_HI))
+        c_L0 = float(np.clip(np.exp(0.5 * s["rho"]), _C_LO, _C_HI))
+        p0.extend([float(s["T0_R"]), c_R0, float(s["T0_L"]), c_L0])
     p0.append(min(tau_init, _TAU_HI * 0.9))
     lb = [0.0, _C_LO, 0.0, _C_LO] * N + [0.0]
     ub = [_TR_UPPER, _C_HI, _TR_UPPER, _C_HI] * N + [_TAU_HI]

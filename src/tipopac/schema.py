@@ -101,6 +101,9 @@ OPTIONAL_DATA_VARS: dict[str, tuple[tuple[str, ...], np.dtype]] = {
     "tau_zenith": (("scan", "antenna", "spw"), np.dtype(np.float32)),
     "tau_err": (("scan", "antenna", "spw"), np.dtype(np.float32)),
     "T0": (("scan", "antenna", "spw", "polarization"), np.dtype(np.float32)),
+    "T0_tip": (("scan", "antenna", "spw", "polarization"), np.dtype(np.float32)),
+    "rho": (("scan", "antenna", "spw"), np.dtype(np.float32)),
+    "rho_err": (("scan", "antenna", "spw"), np.dtype(np.float32)),
     "tcal_fit": (
         ("scan", "antenna", "spw", "polarization"),
         np.dtype(np.float32),

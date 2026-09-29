@@ -37,7 +37,8 @@ tipping-scan data, without requiring a CASA runtime.
   climatology above 100 hPa; offline fallback is the AFGL climatology
   alone.
 - Fit architecture is **Stage A + Stage B (+ Stage C)**: per-spw
-  zenith-opacity fit from the observed data, then a post-hoc
+  zenith-opacity fit from the observed data (one τ per tip, with a
+  per-pol L/R scale under a geometric-mean gauge), then a post-hoc
   per-antenna PWV anchor against the resulting `τ_z(ν)` samples via a
   precomputed `PwvGrid`, then — under `independent_tau` — a
   closed-form Tcal scale pinned to that anchor (§6.1). am is run
@@ -122,11 +123,13 @@ Stage-A fit routing and in whether Stage C runs.
 
 | Mode                      | Stage-A unit           | Stage-A free parameters                                 | Stage C |
 | ------------------------- | ---------------------- | ------------------------------------------------------- | ------- |
-| `independent_tau`         | `(scan, antenna, spw)` | `T0_R, T0_L, τ_z`                                       | yes     |
+| `independent_tau`         | `(scan, antenna, spw)` | `T0_R, T0_L, ρ, τ_z`                                    | yes     |
 | `independent_tau_solve`   | `(scan, spw)`          | per-antenna `(T0_R, c_R, T0_L, c_L)` + one shared `τ_z` | no      |
 
-`independent_tau` is the default: it fits τ with `c ≡ 1` and then
-estimates the Tcal scale against the Stage-B anchor in Stage C (§6.1).
+`independent_tau` is the default: it fits τ with a per-pol scale
+`c_R = e^{−ρ/2}`, `c_L = e^{+ρ/2}` (so `c_R·c_L = 1`), which leaves the
+absolute scale to Stage C, and then estimates it against the Stage-B
+anchor in Stage C (§6.1).
 
 `independent_tau_solve` is **legacy**, retained for reproducing earlier
 runs. Its free per-curve gain buys no fit quality — the tipping curve
@@ -324,6 +327,9 @@ Data variables — fit results (filled by fit.py)
   tau_zenith    (scan, antenna, spw)                       float32   nepers
   tau_err       (scan, antenna, spw)                       float32
   T0            (scan, antenna, spw, polarization)         float32   K
+  T0_tip        (scan, antenna, spw, polarization)         float32   K   Stage-A intercept on the gauge scale; rebuilds the fit and labels the elevation curve
+  rho           (scan, antenna, spw)                       float32       ln(c_L/c_R) from the Stage-A fit
+  rho_err       (scan, antenna, spw)                       float32       σ_ρ; NaN under independent_tau_solve
   tcal_fit      (scan, antenna, spw, polarization)         float32   K   Stage C (or the legacy joint fit); NaN where not measured
   sigma_tcal    (scan, antenna, spw, polarization)         float32   K   Stage C only; finite ⇔ tcal_fit was measured
   Twmt          (scan, spw)                                float32   K   the Twmt each cell was fitted with (grid T_mean, or the Ulvestad fallback)
@@ -456,7 +462,7 @@ the tipping curve. Two routings:
 
 | Mode                    | Unit                   | Free parameters per fit                                   |
 | ----------------------- | ---------------------- | --------------------------------------------------------- |
-| `independent_tau`       | `(scan, antenna, spw)` | `T0_R, T0_L, τ_z`                                         |
+| `independent_tau`       | `(scan, antenna, spw)` | `T0_R, T0_L, ρ, τ_z`                                      |
 | `independent_tau_solve` | `(scan, spw)`          | `T0_R_a, c_R_a, T0_L_a, c_L_a` ∀ passing antenna; `τ_z`  |
 
 Both use `scipy.optimize.least_squares` with `soft_l1` robust loss
@@ -464,6 +470,13 @@ Both use `scipy.optimize.least_squares` with `soft_l1` robust loss
 `r_i = (Tsys_i − model_i) / σ_Tsys,i`. `model_i` carries the fixed
 spillover term (§6), added before the residual; it is not a fit parameter
 (the stored `η(ν)` supplies it), so `dpred/dτ` is unchanged.
+
+**`independent_tau` gauge.** `Tsys_p = (T0_p + pred(τ)) / c_p` with
+`c_R = e^{−ρ/2}`, `c_L = e^{+ρ/2}`. Each pol gets its own slope, and τ is
+their geometric mean. A shared slope with `c ≡ 1` would lean τ toward the
+pol with the lower Tsys, because its σ is smaller; a per-pol scale error
+lowers both that pol's Tsys and its slope, so τ is biased low. The
+`independent_tau_solve` per-antenna screen uses the same gauge fit.
 
 **`independent_tau_solve` Jacobian.** Sparse CSR — block-diagonal in
 the per-antenna `(T0, c)` columns, dense in the shared `τ_z` column.
@@ -485,10 +498,15 @@ falls back to `schema.VLA_CLIMATOLOGICAL_SURFACE_T_K`, logged at WARNING.
 
 - `T0 ∈ [0, 300 K]`
 - `τ ∈ [0, 1.0]` (covers all VLA bands)
+- `ρ ∈ [−ln 8, ln 8]` (wider than the `c` prior; rarely reached)
 - `c ∈ [0.5, 2.0]` (Tcal correction; physical receiver prior)
 
-**Initialisation.** `T0_init` comes from a per-(antenna, spw, pol)
-linear `Tsys` vs. `airmass` y-intercept; `τ_init = 0.05`.
+**Initialisation.** A per-(antenna, spw, pol) linear `Tsys` vs.
+`airmass` fit gives intercept `a_p` and slope `b_p`. `ρ_init =
+ln(b_R/b_L)` (0 if either slope ≤ 0 or the fit fails), `T0_init =
+a_p·c_p(ρ_init)`, `τ_init = 0.05`. The `independent_tau_solve` global
+fit starts from the screen's `T0` and `c_p(ρ)`, clipped to the `c`
+bounds.
 
 **Per-fit loop.**
 
@@ -504,7 +522,8 @@ linear `Tsys` vs. `airmass` y-intercept; `τ_init = 0.05`.
 
 **Per-parameter error.** From `OptimizeResult.jac` via SVD:
 `J̃ = U S Vᵀ → cov = σ² · V S⁻² Vᵀ`, with `σ² = Σr̃² / (n−p)`. The
-diagonal entry on `τ_z` is stored as `tau_err`.
+diagonal entry on `τ_z` (the last parameter) is stored as `tau_err`, and
+the entry on `ρ` as `rho_err`.
 
 **Identifiability and QA gates.** Single tier, five reason strings:
 
@@ -657,8 +676,8 @@ average over a window before treating `c` as a Tcal correction.
 **Outputs.** `tcal_fit = c·tcal_ref` and `sigma_tcal = σ_c·tcal_ref`,
 both NaN where no estimate was made. `sigma_tcal` finite is the
 measured-ness flag. `physics.predicted_tsys` ignores Stage C and rebuilds
-the Stage-A fit at `c = 1`: Stage C's `c` belongs to a different fit (τ
-pinned to the anchor).
+the Stage-A fit from `T0_tip` and `rho`: Stage C's `c` belongs to a
+different fit (τ pinned to the anchor).
 
 Skipped under `independent_tau_solve`: the anchor is fit to that mode's
 `tau_zenith`, so `c` would absorb its opacity bias.
@@ -922,7 +941,8 @@ vega-altair `.html` per plot. Hover tooltips carry
 `(scan, antenna, spw, polarization)` identity; colour encodes status
 (good / flagged / weighted mean), not identity. Per successfully-fit
 `(scan, antenna, spw)`: an elevation curve (Tsys vs. zenith angle,
-both pols, fitted curve overlaid). Per scan with any successful fit:
+both pols, fitted curve overlaid, labelled with `T0_tip` and
+`c_L/c_R = e^ρ`). Per scan with any successful fit:
 a τ vs frequency log-scatter with optional am τ(ν) overlay from
 `am_freq_grid` / `am_tau`, and — when a Tcal scale was fitted
 (`sigma_tcal` present, or the legacy joint fit) — a `T_cal` vs frequency and a
@@ -979,10 +999,13 @@ than broken iframes.
 - `uv run ruff check .`, `uv run ruff format --check .`,
   `uv run ty check src/tipopac` all clean.
 - **Synthetic Stage-A fixtures.** Well-leveraged synthetic tipping
-  curves recover injected τ and T0 to within the σ-propagated
+  curves recover injected τ and `T0_tip` to within the σ-propagated
   bounds; flat-ZA / high-noise scans return `poorly_identified`
   rather than spurious values. This is the regression test for the
   legacy geometric-QA-gate removal (no `_DZ_MIN`, no `_MZ_MIN`).
+- **Gauge injection.** Curves with an injected L/R scale
+  (`c_R·c_L = 1`, `c_L/c_R ∈ {0.5, 1, 2}`) recover τ and
+  `ρ = ln(c_L/c_R)` within 3σ.
 - **Stage-B σ_PWV self-consistency.** On synthetic tipping curves
   with known injected PWV and noise, Cramér–Rao σ_PWV from
   `anchor.anchor_pwv` matches the empirical Monte-Carlo σ across

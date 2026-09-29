@@ -124,7 +124,7 @@ def _recon_ds() -> xr.Dataset:
                 ("scan", "antenna", "spw"),
                 rng.uniform(0.02, 0.08, (1, 2, 2)).astype(np.float32),
             ),
-            "T0": (dims, rng.uniform(5.0, 15.0, shape).astype(np.float32)),
+            "T0_tip": (dims, rng.uniform(5.0, 15.0, shape).astype(np.float32)),
             "Twmt": (
                 ("scan", "spw"),
                 rng.uniform(260.0, 280.0, (1, 2)).astype(np.float32),

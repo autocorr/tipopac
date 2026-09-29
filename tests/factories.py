@@ -37,6 +37,8 @@ def make_tipping_dataset(
     *,
     T0_R: float = 50.0,
     T0_L: float = 48.0,
+    c_R: float = 1.0,
+    c_L: float = 1.0,
     rng: np.random.Generator | None = None,
     seed: int = 42,
     flat_za: bool = False,
@@ -56,6 +58,7 @@ def make_tipping_dataset(
     recovery rather than a model mismatch; omitting it makes the recovered
     T0 low by ~Tcmb. *per_cell_noise* draws an independent realisation for
     every (scan, antenna, spw) instead of sharing one across all cells.
+    *c_R* and *c_L* divide each pol's clean curve by a per-pol Tcal scale.
     """
     if rng is None:
         rng = np.random.default_rng(seed)
@@ -66,8 +69,8 @@ def make_tipping_dataset(
 
     z = np.linspace(*za_range, n_time) if not flat_za else np.full(n_time, za_range[0])
 
-    tsys_R_clean = physics.tsys_model(z, T0_R, tau0, Twmt, Tcmb)
-    tsys_L_clean = physics.tsys_model(z, T0_L, tau0, Twmt, Tcmb)
+    tsys_R_clean = physics.tsys_model(z, T0_R, tau0, Twmt, Tcmb) / c_R
+    tsys_L_clean = physics.tsys_model(z, T0_L, tau0, Twmt, Tcmb) / c_L
 
     tcal = 5.0
     # Pick exposure_time so radiometer σ_Tsys ≈ max(noise_K, 0.01 K) at the
@@ -257,6 +260,15 @@ def make_fitted_dataset(
         "tau_zenith": (("scan", "antenna", "spw"), tau_zenith),
         "tau_err": (("scan", "antenna", "spw"), tau_err),
         "T0": (("scan", "antenna", "spw", "polarization"), T0),
+        "T0_tip": (("scan", "antenna", "spw", "polarization"), T0.copy()),
+        "rho": (
+            ("scan", "antenna", "spw"),
+            np.zeros((n_scan, n_ant, n_spw), dtype=np.float32),
+        ),
+        "rho_err": (
+            ("scan", "antenna", "spw"),
+            np.full((n_scan, n_ant, n_spw), 0.01, dtype=np.float32),
+        ),
         "tcal_fit": (("scan", "antenna", "spw", "polarization"), tcal_fit),
         "Twmt": (
             ("scan", "spw"),

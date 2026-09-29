@@ -425,8 +425,9 @@ class ElevationCurve(Plot):
 
         tau0 = float(cell["tau_zenith"])
         tau_err_val = float(cell["tau_err"])
-        T0_R = float(cell["T0"].sel(polarization="R"))
-        T0_L = float(cell["T0"].sel(polarization="L"))
+        T0_R = float(cell["T0_tip"].sel(polarization="R"))
+        T0_L = float(cell["T0_tip"].sel(polarization="L"))
+        c_ratio = float(np.exp(cell["rho"]))
 
         z_grid = xr.DataArray(
             _Z_GRID, dims=("zenith_angle",), coords={"zenith_angle": _Z_GRID}
@@ -483,7 +484,7 @@ class ElevationCurve(Plot):
         title = (
             f"{self.antenna}  spw {self.spw}  scan {self.scan} | "
             f"τ = {tau0:.3f} ± {tau_err_val:.3f} | "
-            f"T_0,R = {T0_R:.1f} K  T_0,L = {T0_L:.1f} K"
+            f"T_0,R = {T0_R:.1f} K  T_0,L = {T0_L:.1f} K  c_L/c_R = {c_ratio:.3f}"
         )
         return self._finalize(scatter + model, title=title)
 
@@ -1060,7 +1061,8 @@ class ResidualRmsHeatmap(_Heatmap):
     """Per-(antenna, spw) Tsys-fit residual RMS in Kelvin, faceted by scan.
 
     The predicted Tsys curve is reconstructed from the persisted fit
-    parameters (``T0``, ``tau_zenith``, ``Twmt``, ``tcal_fit/tcal_ref``)
+    parameters (``T0_tip``, ``rho`` or ``tcal_fit/tcal_ref``, ``tau_zenith``,
+    ``Twmt``)
     via :func:`tipopac.physics.predicted_tsys`. RMS is taken over
     ``(polarization, time)`` of the un-normalised Kelvin residual after
     masking ``flag``. Failed-fit cells have NaN parameters and drop out;
@@ -1745,7 +1747,15 @@ class PlotData:
 
         # Residual-RMS heatmap. Requires the fitted parameter vars that
         # ``predicted_tsys`` reconstructs the model from.
-        residual_rms_deps = ("T0", "tau_zenith", "Twmt", "tcal_fit", "tcal_ref", "Tsys")
+        residual_rms_deps = (
+            "T0_tip",
+            "rho",
+            "tau_zenith",
+            "Twmt",
+            "tcal_fit",
+            "tcal_ref",
+            "Tsys",
+        )
         if all(v in self.ds.data_vars for v in residual_rms_deps):
             _save_one(self.residual_rms_heatmap, out / "residual_rms_heatmap")
 

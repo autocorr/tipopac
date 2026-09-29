@@ -43,13 +43,86 @@ def test_fit_tau_per_antenna_recovers_params() -> None:
         f"tau recovered {tau_fit:.4f}, true {tau_true:.4f}, tol {tol:.4f}"
     )
 
-    T0_R_fit = float(ds["T0"].values[0, 0, 0, 0])
-    T0_L_fit = float(ds["T0"].values[0, 0, 0, 1])
+    T0_R_fit = float(ds["T0_tip"].values[0, 0, 0, 0])
+    T0_L_fit = float(ds["T0_tip"].values[0, 0, 0, 1])
     assert abs(T0_R_fit - T0_R_true) < 2.0, (
         f"T0_R recovered {T0_R_fit:.2f}, true {T0_R_true:.2f}"
     )
     assert abs(T0_L_fit - T0_L_true) < 2.0, (
         f"T0_L recovered {T0_L_fit:.2f}, true {T0_L_true:.2f}"
+    )
+    assert abs(float(ds["rho"].values[0, 0, 0])) < 3 * float(
+        ds["rho_err"].values[0, 0, 0]
+    )
+
+
+@pytest.mark.parametrize("ratio", [0.5, 1.0, 2.0])
+def test_gauge_recovers_injected_scale(ratio: float) -> None:
+    """With c_R·c_L = 1, the gauge fit recovers τ, ρ = ln(c_L/c_R) and T0_tip."""
+    tau_true, T0_R_true, T0_L_true = 0.04, 50.0, 48.0
+    ds = _make_tip_ds(
+        T0_R=T0_R_true,
+        T0_L=T0_L_true,
+        tau0=tau_true,
+        c_R=ratio**-0.5,
+        c_L=ratio**0.5,
+    )
+    fit_dataset(ds, mode="tau_per_antenna", spillover_model=False)
+
+    assert ds["fit_reason"].values[0, 0, 0] == "ok"
+    tau, tau_err = float(ds["tau_zenith"][0, 0, 0]), float(ds["tau_err"][0, 0, 0])
+    rho, rho_err = float(ds["rho"][0, 0, 0]), float(ds["rho_err"][0, 0, 0])
+    assert abs(tau - tau_true) < 3 * tau_err
+    assert abs(rho - np.log(ratio)) < 3 * rho_err
+    np.testing.assert_allclose(
+        ds["T0_tip"].values[0, 0, 0], [T0_R_true, T0_L_true], atol=2.0
+    )
+
+
+def test_gauge_tau_is_geometric_mean_when_gauge_broken() -> None:
+    """With c_R·c_L = k² ≠ 1, τ and T0_tip carry the geometric-mean scale 1/k."""
+    tau_true, T0_R_true, T0_L_true = 0.01, 50.0, 48.0
+    c_R, c_L = 1.0, 0.5
+    k = np.sqrt(c_R * c_L)
+    ds = _make_tip_ds(
+        T0_R=T0_R_true,
+        T0_L=T0_L_true,
+        tau0=tau_true,
+        c_R=c_R,
+        c_L=c_L,
+        noise_K=0.01,
+    )
+    fit_dataset(ds, mode="tau_per_antenna", spillover_model=False)
+
+    Tcmb = float(physics.k2nt(physics.T_CMB, float(ds["frequency"][0])))
+    assert ds["fit_reason"].values[0, 0, 0] == "ok"
+    np.testing.assert_allclose(
+        float(ds["tau_zenith"][0, 0, 0]), tau_true / k, rtol=1e-2
+    )
+    np.testing.assert_allclose(float(ds["rho"][0, 0, 0]), np.log(c_L / c_R), atol=1e-2)
+    np.testing.assert_allclose(
+        ds["T0_tip"].values[0, 0, 0],
+        (np.array([T0_R_true, T0_L_true]) + Tcmb) / k - Tcmb,
+        rtol=1e-2,
+    )
+
+
+def test_gauge_rho_beyond_bound_fails_the_cell() -> None:
+    """An L/R ratio past the ρ bound returns a failure reason, not a railed ρ."""
+    ds = _make_tip_ds(c_R=1.0, c_L=float(np.exp(3.0)))
+    fit_dataset(ds, mode="tau_per_antenna", spillover_model=False)
+    assert ds["fit_reason"].values[0, 0, 0] not in ("ok", "poorly_identified")
+    assert np.isnan(ds["rho"].values[0, 0, 0])
+
+
+def test_predicted_tsys_round_trips_the_gauge_fit() -> None:
+    """predicted_tsys rebuilds the noiseless injected curve from the gauge fit."""
+    ds = _make_tip_ds(c_R=0.8, c_L=1.25, noise_K=0.0, attrs={"mode": "independent_tau"})
+    fit_dataset(ds, mode="tau_per_antenna", spillover_model=False)
+    ds.attrs["mode"] = "independent_tau"
+    ds["tcal_fit"] = ds["tcal_fit"] * 1.3
+    np.testing.assert_allclose(
+        physics.predicted_tsys(ds).values, ds["Tsys"].values, rtol=1e-4
     )
 
 
@@ -66,6 +139,7 @@ def test_fit_tau_per_antenna_stores_schema_vars() -> None:
     """After fitting, all optional schema vars must have correct dims/dtypes."""
     ds = _make_tip_ds()
     fit_dataset(ds, mode="tau_per_antenna")
+    assert {"T0_tip", "rho", "rho_err"} <= set(ds.data_vars)
     schema.validate(ds)  # raises SchemaError on mismatch
 
 
@@ -425,6 +499,22 @@ def test_fit_tcal_solve_recovers_params() -> None:
             f"ant {ia} L Tcal: fit={tcal_fit_L:.4f}, true={cl * tcal_ref:.4f}"
         )
 
+    np.testing.assert_array_equal(ds["T0_tip"].values, ds["T0"].values)
+    np.testing.assert_allclose(
+        ds["rho"].values,
+        np.log(ds["tcal_fit"].values[..., 1] / ds["tcal_fit"].values[..., 0]),
+        atol=1e-6,
+    )
+    assert np.all(np.isnan(ds["rho_err"].values))
+
+
+def test_fit_tcal_solve_clips_the_seed_to_the_c_bounds() -> None:
+    """A screen ρ beyond ±ln 4 must not seed c outside [_C_LO, _C_HI]."""
+    ds = _make_tcal_ds(c_R=[1.0, 0.45, 1.0], c_L=[1.0, 2.0, 1.0], noise_K=0.002)
+    fit_dataset(ds, mode="tcal_solve", spillover_model=False)
+    assert "fit_failed" not in set(ds["fit_reason"].values.ravel())
+    assert np.all(np.isfinite(ds["tau_zenith"].values))
+
 
 def test_fit_tcal_solve_schema_valid() -> None:
     """After tcal_solve fit, schema.validate passes."""
@@ -580,10 +670,8 @@ def test_fit_n_workers_pool_matches_serial_opacity() -> None:
         ds_serial["tau_zenith"].values,
         ds_pool["tau_zenith"].values,
     )
-    np.testing.assert_array_equal(ds_serial["T0"].values, ds_pool["T0"].values)
-    np.testing.assert_array_equal(
-        ds_serial["fit_success"].values, ds_pool["fit_success"].values
-    )
+    for var in ("T0", "T0_tip", "rho", "rho_err", "fit_success"):
+        np.testing.assert_array_equal(ds_serial[var].values, ds_pool[var].values)
 
 
 def test_fit_n_workers_pool_matches_serial_tcal() -> None:

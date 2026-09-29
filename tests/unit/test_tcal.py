@@ -281,18 +281,32 @@ def _with_stage_a(ds: xr.Dataset) -> xr.Dataset:
     dims = ("scan", "antenna", "spw", "polarization")
     shape = tuple(ds.sizes[d] for d in dims)
     return ds.assign(
-        T0=(dims, np.full(shape, 50.0, dtype=np.float32)),
+        T0_tip=(dims, np.full(shape, 50.0, dtype=np.float32)),
+        rho=(dims[:3], np.full(shape[:3], 0.2, dtype=np.float32)),
         tau_zenith=(dims[:3], np.full(shape[:3], _TAU, dtype=np.float32)),
     )
 
 
 def test_predicted_tsys_ignores_the_stage_c_scale() -> None:
-    """Under independent_tau, Stage C's c does not rescale the Stage-A model."""
+    """Under independent_tau, Stage C's c does not rescale the gauge model."""
     ds = _with_stage_a(_make_stage_c_ds(c_true=1.2))
     before = physics.predicted_tsys(ds)
     solve_tcal(ds)
     assert not np.allclose(ds["tcal_fit"].values, _TCAL_REF)
     xr.testing.assert_allclose(physics.predicted_tsys(ds), before)
+
+
+def test_predicted_tsys_applies_the_gauge_scale() -> None:
+    """Under independent_tau, c_R = e^{−ρ/2} and c_L = e^{+ρ/2} divide the model."""
+    ds = _with_stage_a(_make_stage_c_ds())
+    at_rho = physics.predicted_tsys(ds)
+    at_zero = physics.predicted_tsys(ds.assign(rho=ds["rho"] * 0.0))
+    xr.testing.assert_allclose(
+        at_rho.sel(polarization="R"), at_zero.sel(polarization="R") * np.exp(0.1)
+    )
+    xr.testing.assert_allclose(
+        at_rho.sel(polarization="L"), at_zero.sel(polarization="L") * np.exp(-0.1)
+    )
 
 
 def test_predicted_tsys_applies_the_joint_fit_scale() -> None:

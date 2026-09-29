@@ -27,7 +27,7 @@ _K: float = 1.3806e-23  # J/K
 
 T_CMB: float = 2.725  # K (Fixsen 2009)
 
-_C_EQUALS_ONE_MODES: frozenset[str] = frozenset({"independent_tau", "tau_per_antenna"})
+_GAUGE_MODES: frozenset[str] = frozenset({"independent_tau", "tau_per_antenna"})
 
 
 def k2nt(T_K: _Numeric, nu_Hz: _Numeric) -> _Numeric:
@@ -65,12 +65,12 @@ def predicted_tsys(
 ) -> xr.DataArray:
     """xarray-aware Tsys reconstruction: ``(T0 + Tcmb·e^−τa + Twmt·(1−e^−τa) + spill) / c``.
 
-    Rebuilds the Stage-A fit from the persisted ``T0``, ``tau_zenith`` and
-    ``Twmt``. Under ``independent_tau_solve`` the joint fit's scale
-    ``c = tcal_fit / tcal_ref`` applies. Under ``independent_tau`` Stage A
-    fits with ``c ≡ 1``, so ``c = 1`` here: the Stage-C ``tcal_fit`` comes from
-    a different fit (τ pinned to the anchor) and does not describe this model.
-    With ``z_deg=None`` the per-sample ``ds["zenith_angle"]`` is used and the
+    Rebuilds the Stage-A fit from the persisted ``T0_tip``, ``tau_zenith`` and
+    ``Twmt``. Under ``independent_tau`` the per-pol scale is the gauge fit's
+    ``c_R = e^{−ρ/2}``, ``c_L = e^{+ρ/2}`` from ``rho``: the Stage-C
+    ``tcal_fit`` comes from a different fit (τ pinned to the anchor) and does
+    not describe this model. Under ``independent_tau_solve`` the joint fit's
+    scale ``c = tcal_fit / tcal_ref`` applies. With ``z_deg=None`` the per-sample ``ds["zenith_angle"]`` is used and the
     result has shape ``(scan, antenna, spw, polarization, time)``; pass a
     1-D DataArray (e.g. ``dims=("z",)``) for a dense-grid overlay.
 
@@ -87,13 +87,15 @@ def predicted_tsys(
     """
     if z_deg is None:
         z_deg = ds["zenith_angle"]
-    c: xr.DataArray | float = 1.0
-    if ds.attrs.get("mode") not in _C_EQUALS_ONE_MODES:
+    if ds.attrs.get("mode") in _GAUGE_MODES:
+        sign = xr.DataArray([-0.5, 0.5], dims="polarization")
+        c = np.exp(sign * ds["rho"])
+    else:
         ratio = ds["tcal_fit"] / ds["tcal_ref"]
         c = ratio.where(np.isfinite(ratio) & (ratio > 0), 1.0)
     transp = np.exp(-ds["tau_zenith"] / np.cos(np.deg2rad(z_deg)))
     tcmb = k2nt(T_CMB, ds["frequency"])
-    pred = ds["T0"] + tcmb * transp + ds["Twmt"] * (1.0 - transp)
+    pred = ds["T0_tip"] + tcmb * transp + ds["Twmt"] * (1.0 - transp)
     if ds.attrs.get("spillover_model"):
         from tipopac.spillover import spillover_tsys
 

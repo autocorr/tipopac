@@ -738,7 +738,7 @@ def test_predicted_tsys_dense_grid_overlay_matches_tsys_model() -> None:
     pred = predicted_tsys(cell, z_deg=z_grid).sel(polarization="R").values
     expected = tsys_model(
         z_grid.values,
-        float(cell["T0"].sel(polarization="R")),
+        float(cell["T0_tip"].sel(polarization="R")),
         float(cell["tau_zenith"]),
         float(cell["Twmt"]),
         float(k2nt(T_CMB, float(cell["frequency"]))),
@@ -760,7 +760,7 @@ def test_predicted_tsys_divides_by_c_in_tcal_solve_mode() -> None:
     pred = predicted_tsys(cell, z_deg=z_grid).sel(polarization="R").values
     base = tsys_model(
         z_grid.values,
-        float(cell["T0"].sel(polarization="R")),
+        float(cell["T0_tip"].sel(polarization="R")),
         float(cell["tau_zenith"]),
         float(cell["Twmt"]),
         float(k2nt(T_CMB, float(cell["frequency"]))),
@@ -809,8 +809,8 @@ def test_residual_rms_heatmap_excludes_flagged_samples() -> None:
 def test_residual_rms_heatmap_drops_failed_fit_cells() -> None:
     """NaN fit params ⇒ NaN predicted Tsys ⇒ NaN RMS ⇒ row dropped."""
     ds = _make_plot_ds(n_scan=1, n_ant=2, n_spw=1, success=True)
-    # ea02 has no valid fit: NaN out T0 and tau_zenith.
-    ds["T0"].values[0, 1, 0, :] = np.nan
+    # ea02 has no valid fit: NaN out T0_tip and tau_zenith.
+    ds["T0_tip"].values[0, 1, 0, :] = np.nan
     ds["tau_zenith"].values[0, 1, 0] = np.nan
     ds["fit_reason"].values[0, 1, 0] = "fit_failed"
     spec = PlotData(ds).residual_rms_heatmap(scans=1).build().to_dict()
