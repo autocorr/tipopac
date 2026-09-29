@@ -140,6 +140,7 @@ def test_fit_tau_per_antenna_stores_schema_vars() -> None:
     ds = _make_tip_ds()
     fit_dataset(ds, mode="tau_per_antenna")
     assert {"T0_tip", "rho", "rho_err"} <= set(ds.data_vars)
+    assert np.all(np.isnan(ds["T0"].values))
     schema.validate(ds)  # raises SchemaError on mismatch
 
 

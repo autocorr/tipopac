@@ -31,8 +31,9 @@ def test_wls_recovers_injected_c(c_true: float, tau: float) -> None:
     """A noiseless curve at known (T0, c, tau_am) returns c exactly."""
     pred = _pred(_Z, tau, 265.0, 22e9)
     y = (35.0 + pred) / c_true
-    _, B, _ = _wls(pred, y, np.ones_like(y))
+    A, B, *_ = _wls(pred, y, np.ones_like(y))
     assert abs(1.0 / B - c_true) < 1e-9
+    assert abs(A / B - 35.0) < 1e-7
 
 
 def test_wls_matches_nonlinear_two_parameter_refit() -> None:
@@ -44,27 +45,28 @@ def test_wls_matches_nonlinear_two_parameter_refit() -> None:
         c_true = float(rng.uniform(0.8, 1.25))
         sig = np.full(pred.size, 0.4)
         y = (35.0 + pred) / c_true + rng.normal(0.0, sig)
-        _, B, _ = _wls(pred, y, 1.0 / sig**2)
+        _, B, *_ = _wls(pred, y, 1.0 / sig**2)
         res = least_squares(lambda p: (y - (p[0] + pred) / p[1]) / sig, x0=[30.0, 1.0])
         worst = max(worst, abs(1.0 / B - res.x[1]) / res.x[1])
     assert worst < 1e-8
 
 
-def test_wls_var_b_matches_covariance() -> None:
-    """var_B from the normal equations equals the (XᵀWX)⁻¹ diagonal."""
+def test_wls_covariance_matches_normal_equations() -> None:
+    """var_A, var_B and cov_AB equal the entries of (XᵀWX)⁻¹."""
     pred = _pred(_Z, 0.09, 265.0, 22e9)
     sig = np.linspace(0.3, 0.7, pred.size)
     ivar = 1.0 / sig**2
-    _, _, var_B = _wls(pred, 40.0 + pred, ivar)
+    _, _, var_A, var_B, cov_AB = _wls(pred, 40.0 + pred, ivar)
     X = np.column_stack([np.ones_like(pred), pred])
     cov = np.linalg.inv(X.T @ (ivar[:, None] * X))
-    assert np.isclose(var_B, cov[1, 1], rtol=1e-10)
+    np.testing.assert_allclose(
+        [var_A, var_B, cov_AB], [cov[0, 0], cov[1, 1], cov[0, 1]], rtol=1e-8
+    )
 
 
 def test_wls_singular_design_returns_nan() -> None:
     x = np.ones(5)
-    A, B, var_B = _wls(x, x, np.ones(5))
-    assert np.isnan(A) and np.isnan(B) and np.isnan(var_B)
+    assert np.all(np.isnan(_wls(x, x, np.ones(5))))
 
 
 def test_anchor_fit_rejects_outlier_on_joint_mask() -> None:
@@ -186,20 +188,40 @@ def test_solve_tcal_leverage_gate_emits_nan() -> None:
     """A short tip (span below the floor) yields NaN in both outputs."""
     ds = _make_stage_c_ds(airmass_hi=1.1)
     solve_tcal(ds, min_airmass_span=0.3)
-    assert np.all(np.isnan(ds["tcal_fit"].values))
-    assert np.all(np.isnan(ds["sigma_tcal"].values))
+    for var in ("tcal_fit", "sigma_tcal", "T0", "sigma_T0"):
+        assert np.all(np.isnan(ds[var].values)), var
 
     ds2 = _make_stage_c_ds(airmass_hi=1.1)
     solve_tcal(ds2, min_airmass_span=0.05)
     assert np.all(np.isfinite(ds2["tcal_fit"].values))
 
 
+def test_solve_tcal_t0_recovers_injected_true_t0() -> None:
+    """T0 = A/B is the injected T0 on the true scale, not T0/c."""
+    ds = _make_stage_c_ds(c_true=1.2)
+    solve_tcal(ds)
+    np.testing.assert_allclose(ds["T0"].values, 50.0, rtol=1e-5)
+    assert np.all(np.isfinite(ds["sigma_T0"].values))
+
+
+def test_sigma_t0_matches_monte_carlo() -> None:
+    """The delta-method sigma_T0 matches the scatter of T0 over noise draws."""
+    ds = _make_stage_c_ds(c_true=1.2, n_scan=20, n_ant=10, n_spw=2)
+    rng = np.random.default_rng(3)
+    ds["Tsys"] = ds["Tsys"] + rng.normal(0.0, 0.2, ds["Tsys"].shape).astype(np.float32)
+    solve_tcal(ds)
+    t0 = ds["T0"].values.ravel()
+    n = t0.size
+    ratio = np.std(t0, ddof=1) / np.median(ds["sigma_T0"].values)
+    assert abs(ratio - 1.0) < np.sqrt(2.0 / (n - 1)), (ratio, n)
+
+
 def test_solve_tcal_nan_where_too_few_samples() -> None:
     ds = _make_stage_c_ds()
     ds["flag"].values[0, 0, 0, :, :] = True
     solve_tcal(ds)
-    assert np.all(np.isnan(ds["tcal_fit"].values[0, 0, 0, :]))
-    assert np.all(np.isnan(ds["sigma_tcal"].values[0, 0, 0, :]))
+    for var in ("tcal_fit", "sigma_tcal", "T0", "sigma_T0"):
+        assert np.all(np.isnan(ds[var].values[0, 0, 0, :])), var
     assert np.all(np.isfinite(ds["tcal_fit"].values[0, 1, 0, :]))
 
 
@@ -209,6 +231,8 @@ def test_solve_tcal_nan_where_anchor_missing() -> None:
     ds.coords["frequency"] = (("spw",), np.array([_NU, 90e9]))
     solve_tcal(ds)
     assert np.all(np.isnan(ds["tcal_fit"].values[:, :, 1, :]))
+    assert np.all(np.isnan(ds["T0"].values[:, :, 1, :]))
+    assert np.all(np.isnan(ds["sigma_T0"].values[:, :, 1, :]))
     assert np.all(np.isfinite(ds["tcal_fit"].values[:, :, 0, :]))
 
 

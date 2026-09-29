@@ -8,7 +8,7 @@ With τ pinned to the Stage-B anchor ``τ_am`` the Stage-A model is linear in
 
 so a σ-weighted regression of the measured Tsys on the model brightness gives
 ``c = 1/B`` exactly in τ — no optimizer, no am call — with ``σ_c = σ_B/B²`` from
-the same 2×2 normal equations. ``spill`` stays inside the numerator, matching
+the same 2×2 normal equations. The intercept is kept as ``T0 = A/B``. ``spill`` stays inside the numerator, matching
 :func:`tipopac.fit._residuals_tcal` (ground pickup precedes the Tcal gain).
 
 Runs only under ``independent_tau``: the anchor is fit to Stage-A ``tau_zenith``,
@@ -41,8 +41,10 @@ from tipopac.tables import _model_at
 __all__ = ["solve_tcal"]
 
 
-def _wls(x: np.ndarray, y: np.ndarray, ivar: np.ndarray) -> tuple[float, float, float]:
-    """Weighted straight-line fit y = A + B·x; returns (A, B, var_B)."""
+def _wls(
+    x: np.ndarray, y: np.ndarray, ivar: np.ndarray
+) -> tuple[float, float, float, float, float]:
+    """Weighted straight-line fit y = A + B·x; returns (A, B, var_A, var_B, cov_AB)."""
     sw = float(ivar.sum())
     sx = float(ivar @ x)
     sy = float(ivar @ y)
@@ -50,10 +52,10 @@ def _wls(x: np.ndarray, y: np.ndarray, ivar: np.ndarray) -> tuple[float, float, 
     sxy = float(ivar @ (x * y))
     det = sw * sxx - sx * sx
     if det <= 0.0 or not np.isfinite(det):
-        return np.nan, np.nan, np.nan
+        return np.nan, np.nan, np.nan, np.nan, np.nan
     A = (sxx * sy - sx * sxy) / det
     B = (sw * sxy - sx * sy) / det
-    return A, B, sw / det
+    return A, B, sxx / det, sw / det, -sx / det
 
 
 def _anchor_fit(
@@ -75,16 +77,19 @@ def _anchor_fit(
         if int(keep.sum()) < _MIN_SAMPLES:
             return {"n": 0}
         p = pred[keep]
-        A_R, B_R, varB_R = _wls(p, tsys_R[keep], ivar_R[keep])
-        A_L, B_L, varB_L = _wls(p, tsys_L[keep], ivar_L[keep])
+        A_R, B_R, varA_R, varB_R, covAB_R = _wls(p, tsys_R[keep], ivar_R[keep])
+        A_L, B_L, varA_L, varB_L, covAB_L = _wls(p, tsys_L[keep], ivar_L[keep])
         if not np.isfinite(B_R) or not np.isfinite(B_L):
             return {"n": 0}
         chi2_R = (tsys_R[keep] - (A_R + B_R * p)) ** 2 * ivar_R[keep]
         chi2_L = (tsys_L[keep] - (A_L + B_L * p)) ** 2 * ivar_L[keep]
         out = {
             "n": int(keep.sum()),
+            "A": (A_R, A_L),
             "B": (B_R, B_L),
+            "varA": (varA_R, varA_L),
             "varB": (varB_R, varB_L),
+            "covAB": (covAB_R, covAB_L),
             "keep": keep,
         }
         drop = (chi2_R > _RES_REJECT_CHI2) | (chi2_L > _RES_REJECT_CHI2)
@@ -92,7 +97,7 @@ def _anchor_fit(
             break
         idx = np.flatnonzero(keep)
         # Copy before mutating: on the pass-exhaustion path `out` must keep
-        # referencing the mask its B/varB were computed on.
+        # referencing the mask its A/B and variances were computed on.
         keep = keep.copy()
         keep[idx[drop]] = False
     return out
@@ -111,8 +116,9 @@ def solve_tcal(
 ) -> None:
     """Estimate the Tcal scale against the Stage-B anchor; mutates *ds*.
 
-    Overwrites ``tcal_fit`` with ``c·tcal_ref`` and adds ``sigma_tcal``. Cells
-    with no estimate get NaN in both, the schema's "not measured" convention.
+    Overwrites ``tcal_fit`` with ``c·tcal_ref`` and ``T0`` with ``A/B``, and
+    adds ``sigma_tcal`` and ``sigma_T0``. Cells with no estimate get NaN in
+    all four, the schema's "not measured" convention.
 
     Parameters
     ----------
@@ -146,6 +152,8 @@ def solve_tcal(
 
     c_out = np.full((n_scan, n_ant, n_spw, 2), np.nan)
     sigma_c_out = np.full((n_scan, n_ant, n_spw, 2), np.nan)
+    T0_out = np.full((n_scan, n_ant, n_spw, 2), np.nan)
+    sigma_T0_out = np.full((n_scan, n_ant, n_spw, 2), np.nan)
 
     for i_scan in range(n_scan):
         tau_scan = tau_am[groups[i_scan]]
@@ -196,7 +204,23 @@ def solve_tcal(
                     varB = res["varB"][i_pol]
                     if np.isfinite(varB):
                         sigma_c_out[i_scan, i_ant, i_spw, i_pol] = np.sqrt(varB) * c * c
+                    t0 = res["A"][i_pol] * c
+                    var_t0 = (
+                        (
+                            res["varA"][i_pol]
+                            - 2.0 * t0 * res["covAB"][i_pol]
+                            + t0 * t0 * varB
+                        )
+                        * c
+                        * c
+                    )
+                    T0_out[i_scan, i_ant, i_spw, i_pol] = t0
+                    sigma_T0_out[i_scan, i_ant, i_spw, i_pol] = np.sqrt(
+                        max(var_t0, 0.0)
+                    )
 
     dims = ("scan", "antenna", "spw", "polarization")
     ds["tcal_fit"] = (dims, (c_out * tcal_ref[None, ...]).astype(np.float32))
     ds["sigma_tcal"] = (dims, (sigma_c_out * tcal_ref[None, ...]).astype(np.float32))
+    ds["T0"] = (dims, T0_out.astype(np.float32))
+    ds["sigma_T0"] = (dims, sigma_T0_out.astype(np.float32))

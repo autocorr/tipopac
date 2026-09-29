@@ -326,7 +326,8 @@ Data variables — fit results (filled by fit.py)
   sigma_Tsys    (scan, antenna, spw, polarization, time)   float32   K   radiometer-eq per-sample σ
   tau_zenith    (scan, antenna, spw)                       float32   nepers
   tau_err       (scan, antenna, spw)                       float32
-  T0            (scan, antenna, spw, polarization)         float32   K
+  T0            (scan, antenna, spw, polarization)         float32   K   Stage C A/B (the joint fit under independent_tau_solve); NaN where not measured
+  sigma_T0      (scan, antenna, spw, polarization)         float32   K   Stage C only; finite ⇔ Stage C measured T0
   T0_tip        (scan, antenna, spw, polarization)         float32   K   Stage-A intercept on the gauge scale; rebuilds the fit and labels the elevation curve
   rho           (scan, antenna, spw)                       float32       ln(c_L/c_R) from the Stage-A fit
   rho_err       (scan, antenna, spw)                       float32       σ_ρ; NaN under independent_tau_solve
@@ -674,7 +675,9 @@ per-antenna contrast itself drifts a few percent per year. Callers must
 average over a window before treating `c` as a Tcal correction.
 
 **Outputs.** `tcal_fit = c·tcal_ref` and `sigma_tcal = σ_c·tcal_ref`,
-both NaN where no estimate was made. `sigma_tcal` finite is the
+both NaN where no estimate was made. `T0 = A/B`, the per-pol receiver
+temperature on the fitted-diode scale, with the delta-method `sigma_T0`;
+both NaN under the same gates. `sigma_tcal` finite is the
 measured-ness flag. `physics.predicted_tsys` ignores Stage C and rebuilds
 the Stage-A fit from `T0_tip` and `rho`: Stage C's `c` belongs to a
 different fit (τ pinned to the anchor).

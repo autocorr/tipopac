@@ -223,8 +223,6 @@ def fit_dataset(
 
     ds["tau_zenith"] = (("scan", "antenna", "spw"), tau_zenith)
     ds["tau_err"] = (("scan", "antenna", "spw"), tau_err)
-    if mode == "tau_per_antenna":
-        T0_out = T0_tip_out.copy()
     ds["T0"] = (("scan", "antenna", "spw", "polarization"), T0_out)
     ds["T0_tip"] = (("scan", "antenna", "spw", "polarization"), T0_tip_out)
     ds["rho"] = (("scan", "antenna", "spw"), rho_out)
