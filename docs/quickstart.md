@@ -121,7 +121,7 @@ When `output_dir` is set, every run writes into that directory:
 | `measured_opacity.tsv` | Fitted and model $\tau$ at the SPW centre frequencies, one row per `(scan, spw)`. |
 | `*.html` plots | Interactive Vega-Altair charts (opacity vs frequency, Tcal, fit-quality and residual heatmaps, atmospheric profile, …). |
 | `index.html` | The **weblog** — a self-contained browser for all the plots. |
-| `tipopac.opacity` / `tipopac.tcal` | CASA caltables (`caltable_opacity` / `caltable_tcal`). |
+| `tipopac.opacity` / `tipopac.tcal` | CASA caltables (`caltable_opacity` / `caltable_tcal`). The Tcal table holds per-scan estimates for inspection; average over a window before applying it as a Tcal correction. |
 
 Open the weblog in a browser to explore the results:
 

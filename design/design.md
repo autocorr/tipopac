@@ -949,7 +949,9 @@ on `buildmytasks` or a `casa` process; it does not mean zero
   Row order stays `(scan, antenna, spw)`, unaffected by the opacity
   table's ordering. Requires `tcal_fit` and `tcal_ref`; cells with no
   fitted value fall back to `tcal_ref`, since CALDEVICE carries no FLAG
-  column to mark them.
+  column to mark them. The rows are per-scan estimates for inspection,
+  not calibration-grade (§6.1); they must be window-averaged before
+  anyone applies them as a Tcal correction.
 
 ### 9.3 Plots
 

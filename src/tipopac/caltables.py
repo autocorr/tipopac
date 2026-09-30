@@ -224,6 +224,11 @@ def write_tcal(ds: xr.Dataset, path: str | Path) -> None:
 
     Requires: tcal_fit and tcal_ref in ds.data_vars.
     Schema is copied from the MS CALDEVICE, or synthesized for SDM input.
+
+    Each row is one scan's estimate, recorded for inspection. A single tip
+    is not calibration-grade and the array-common level of ``c`` is not
+    measured (design.md §6.1); average over a window before applying the
+    table as a Tcal correction.
     """
     _require_vars(ds, ("tcal_fit", "tcal_ref"), "write_tcal")
 

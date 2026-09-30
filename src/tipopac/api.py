@@ -289,7 +289,10 @@ def tipopac(
         ``output_dir is None``.
     caltable_tcal:
         Write a CALDEVICE-style Tcal caltable to ``output_dir/tipopac.tcal``;
-        default ``True``.
+        default ``True``. It holds one per-scan estimate per
+        ``(scan, antenna, spw)`` for inspection; a single tip is not
+        calibration-grade, so average over a window before applying it as a
+        Tcal correction.
     """
     if mode not in _INDEPENDENT_TO_BACKEND:
         raise ValueError(
