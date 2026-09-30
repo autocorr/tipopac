@@ -377,6 +377,7 @@ Attrs
   cloud_cover_query   : str  (JSON; same fields, for the GFS cloud-cover call; absent when unused)
   spillover_model     : str              (η(ν) model label; absent when the term is off)
   spillover_eta_coef  : str  (JSON; per-band η(ν) ranges and coefficients; absent when the term is off)
+  stage_b_tau_floor   : str  (JSON; per-band fractional τ floor of the Stage-B cost, §6)
   n_encoder_glitches  : int              (pointing samples repaired by the reader despike, §3)
   shadow_tolerance_m  : float            (tolerance of the shadow flagging, §8; absent when off)
 ```
@@ -579,8 +580,16 @@ report a σ_PWV shrunk by the whole block's cell count.
 **Cost** for antenna `a` in group `g`:
 
 ```
-χ²(PWV; a, g) = Σ_{scan ∈ g, spw}  [(τ_z(scan, a, spw) − τ_grid(PWV, ν_spw)) / σ_τ(scan, a, spw)]²
+χ²(PWV; a, g) = Σ_{scan ∈ g, spw}  [(τ_z(scan, a, spw) − τ_grid(PWV, ν_spw)) / σ_eff(scan, a, spw)]²
+σ_eff² = σ_τ² + (f_band · τ_grid(pwv_unscaled_mm, ν_spw))²
 ```
+
+`f_band` (`anchor._TAU_FLOOR_FRAC`, K 5.7 %, Ka 4.1 %, Q 5.3 %; other bands
+take the largest) is the per-spw instrument scale in τ — Tcal and gain error
+that Stage A reads as opacity. The floor uses the model τ at the profile's
+native PWV, not the measured τ: σ_τ scales with the Tcal error, and weighting
+by it alone pulls PWV low. `ds.attrs["stage_b_tau_floor"]` records the table;
+the Ka/Q cloud PWV (§6.2) uses the same floor.
 
 Cells with non-finite `τ_z`, non-finite `σ_τ`, or `σ_τ ≤ 0` are
 dropped. Minimisation is `scipy.optimize.minimize_scalar(method=
@@ -590,8 +599,11 @@ range and each contributing grid's `pwv_mm` axis.
 **σ_PWV.** Cramér–Rao at the fitted PWV:
 
 ```
-σ_PWV² = 1 / Σ_{scan ∈ g, spw}  (∂τ_grid/∂PWV)² / σ_τ²
+σ_PWV² = 1 / Σ_{scan ∈ g, spw}  (∂τ_grid/∂PWV)² / σ_eff²
 ```
+
+The floor treats the instrument term as independent per spw; its share
+common to a receiver tip is not modelled, so σ_PWV is still an underestimate.
 
 `∂τ_grid/∂PWV` is the analytical slope of the bilinear interpolant
 (`PwvGrid.dtau_dpwv`). No Hessian inversion, no SVD.

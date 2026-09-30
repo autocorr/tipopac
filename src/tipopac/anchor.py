@@ -15,6 +15,8 @@ NaN fall back to :func:`tipopac.physics.mean_radiating_T`.
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import xarray as xr
 from scipy.optimize import minimize_scalar
@@ -36,6 +38,16 @@ __all__ = [
 _PWV_MIN_MM: float = 1.0
 _PWV_MAX_MM: float = 50.0
 
+_TAU_FLOOR_FRAC: dict[str, float] = {"K": 0.057, "Ka": 0.041, "Q": 0.053}
+
+
+def _floor_frac(bands: np.ndarray | None, n_spw: int) -> np.ndarray:
+    """Per-spw fractional τ floor; zero when *bands* is None."""
+    if bands is None:
+        return np.zeros(n_spw)
+    fallback = max(_TAU_FLOOR_FRAC.values())
+    return np.array([_TAU_FLOOR_FRAC.get(str(b), fallback) for b in bands])
+
 
 def anchor_pwv(
     tau_z: np.ndarray,
@@ -43,6 +55,7 @@ def anchor_pwv(
     grids: dict[int, PwvGrid],
     freqs_Hz: np.ndarray,
     *,
+    bands: np.ndarray | None = None,
     pwv_min_mm: float = _PWV_MIN_MM,
     pwv_max_mm: float = _PWV_MAX_MM,
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -61,6 +74,10 @@ def anchor_pwv(
     freqs_Hz:
         Spectral-window centre frequencies (Hz), shape ``(n_spw,)``,
         matching the third axis of *tau_z*.
+    bands:
+        Receiver band per spw. When given, each cell's σ_τ is widened in
+        quadrature by ``f_band·τ_grid(pwv_unscaled_mm, ν)``, a floor that
+        does not depend on the measured τ. ``None`` applies no floor.
 
     Returns
     -------
@@ -88,6 +105,12 @@ def anchor_pwv(
 
     # Restrict to scans we actually have a grid for, in positional order.
     scans_with_grid = [i for i in range(n_scan) if i in grids]
+    freqs = freqs_Hz.astype(np.float64)
+    floor = {
+        i: _floor_frac(bands, n_spw)
+        * grids[i].lookup(float(grids[i].pwv_unscaled_mm), freqs)[0]
+        for i in scans_with_grid
+    }
 
     pwv_ant = np.full(n_ant, np.nan, dtype=np.float64)
     pwv_err_ant = np.full(n_ant, np.nan, dtype=np.float64)
@@ -101,9 +124,8 @@ def anchor_pwv(
             valid = np.isfinite(tz) & np.isfinite(te) & (te > 0.0)
             if not valid.any():
                 continue
-            per_scan.append(
-                (i_scan, tz[valid], te[valid], freqs_Hz[valid].astype(np.float64))
-            )
+            te_eff = np.hypot(te[valid], floor[i_scan][valid])
+            per_scan.append((i_scan, tz[valid], te_eff, freqs[valid]))
 
         if not per_scan:
             continue
@@ -145,6 +167,7 @@ def anchor_pwv_grouped(
     freqs_Hz: np.ndarray,
     groups: np.ndarray,
     *,
+    bands: np.ndarray | None = None,
     pwv_min_mm: float = _PWV_MIN_MM,
     pwv_max_mm: float = _PWV_MAX_MM,
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -175,6 +198,7 @@ def anchor_pwv_grouped(
             tau_err,
             members,
             freqs_Hz,
+            bands=bands,
             pwv_min_mm=pwv_min_mm,
             pwv_max_mm=pwv_max_mm,
         )
@@ -209,7 +233,9 @@ def attach_stage_b(
         grids,
         freqs_Hz,
         groups,
+        bands=ds.coords["band"].values,
     )
+    ds.attrs["stage_b_tau_floor"] = json.dumps(_TAU_FLOOR_FRAC)
     # A real `group` index coord, so select_group's .sel is label-based.
     ds.coords["group"] = np.arange(n_group, dtype=np.int32)
     ds.coords["scan_group"] = (("scan",), groups)

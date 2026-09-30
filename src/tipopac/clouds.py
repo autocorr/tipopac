@@ -83,7 +83,11 @@ def kaq_implied_pwv(
         if i not in grids or not np.isfinite(tau[i]).any():
             continue
         p, e = anchor_pwv(
-            tau[i][None, None, :], err[i][None, None, :], {0: grids[i]}, freqs_Hz
+            tau[i][None, None, :],
+            err[i][None, None, :],
+            {0: grids[i]},
+            freqs_Hz,
+            bands=ds["band"].values,
         )
         pwv[i], pwv_err[i] = p[0], e[0]
     return pwv, pwv_err

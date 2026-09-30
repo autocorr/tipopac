@@ -5,11 +5,14 @@ See ``design/independent_tau_fit.md`` §2 for the architecture.
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pytest
 import xarray as xr
 
 from tipopac.anchor import (
+    _TAU_FLOOR_FRAC,
     anchor_pwv,
     anchor_pwv_grouped,
     attach_stage_b,
@@ -90,6 +93,57 @@ def test_anchor_sigma_pwv_matches_residual_scatter() -> None:
     assert abs(np.mean(pwv_recovered) - pwv_true) < 3 * empirical / np.sqrt(
         n_realisations
     )
+
+
+def _tcal_scaled_cells(
+    grid: PwvGrid, freqs: np.ndarray, pwv_true: float, n_ant: int, seed: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """τ_z and σ_τ carrying a per-(antenna, spw) Tcal scale, as Stage A reports them."""
+    tau_true, _ = grid.lookup(pwv_true, freqs)
+    g = np.exp(
+        0.06 * np.random.default_rng(seed).standard_normal((1, n_ant, freqs.size))
+    )
+    return tau_true * g**-1.2, 1e-3 * g**-2.0
+
+
+def test_anchor_zero_floor_matches_no_bands(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A zero floor with bands reproduces bands=None exactly."""
+    grid = make_pwv_grid()
+    freqs = np.linspace(18e9, 26e9, 8)
+    tau_z, tau_err = _tcal_scaled_cells(grid, freqs, 5.0, 4, seed=1)
+    bands = np.full(freqs.size, "K")
+    exp_pwv, exp_err = anchor_pwv(tau_z, tau_err, {0: grid}, freqs)
+    monkeypatch.setattr("tipopac.anchor._TAU_FLOOR_FRAC", {"K": 0.0})
+    pwv, err = anchor_pwv(tau_z, tau_err, {0: grid}, freqs, bands=bands)
+    np.testing.assert_array_equal(pwv, exp_pwv)
+    np.testing.assert_array_equal(err, exp_err)
+
+
+def test_anchor_floor_removes_tcal_correlated_weight_bias() -> None:
+    """σ_τ ∝ c⁻² with τ ∝ c^−1.2 biases PWV low; the model-τ floor removes it."""
+    grid = make_pwv_grid(pwv_unscaled_mm=5.0)
+    freqs = np.linspace(18e9, 26e9, 16)
+    pwv_true = 5.0
+    tau_z, tau_err = _tcal_scaled_cells(grid, freqs, pwv_true, 400, seed=2)
+    bands = np.full(freqs.size, "K")
+
+    raw, _ = anchor_pwv(tau_z, tau_err, {0: grid}, freqs)
+    fixed, _ = anchor_pwv(tau_z, tau_err, {0: grid}, freqs, bands=bands)
+
+    assert np.mean(np.log(raw / pwv_true)) < -0.01
+    assert abs(np.mean(np.log(fixed / pwv_true))) < 0.005
+
+
+def test_anchor_floor_widens_sigma_pwv() -> None:
+    """The floor enters the Cramér–Rao σ_PWV."""
+    grid = make_pwv_grid()
+    freqs = np.linspace(18e9, 26e9, 8)
+    tau_z, tau_err = _tcal_scaled_cells(grid, freqs, 5.0, 3, seed=3)
+    _, err_raw = anchor_pwv(tau_z, tau_err, {0: grid}, freqs)
+    _, err_floor = anchor_pwv(
+        tau_z, tau_err, {0: grid}, freqs, bands=np.full(freqs.size, "K")
+    )
+    assert np.all(err_floor > err_raw)
 
 
 def test_anchor_nan_cells_skipped() -> None:
@@ -359,6 +413,7 @@ def _stage_b_dataset(grid: PwvGrid, pwv_per_scan: list[float]) -> xr.Dataset:
         coords={
             "scan_time_start": (("scan",), t_start),
             "scan_time_end": (("scan",), t_start + 600.0),
+            "band": (("spw",), np.full(_GROUPED_FREQS.size, "K", dtype="U4")),
         },
     )
 
@@ -380,6 +435,7 @@ def test_attach_stage_b_writes_all_outputs() -> None:
     assert float(ds.coords["group_time_start"][0]) == 0.0
     assert float(ds.coords["group_time_end"][0]) == 4200.0
     assert ds["am_tau"].shape == (1, grid.freq_Hz.size)
+    assert json.loads(ds.attrs["stage_b_tau_floor"]) == _TAU_FLOOR_FRAC
 
 
 def test_attach_stage_b_splits_on_group_duration() -> None:
