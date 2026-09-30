@@ -99,8 +99,8 @@ def attach_profile(
 
     * ``source="open-meteo"`` issues **one** HTTP call covering the full
       observation date range. The closest hourly slice is picked per
-      scan. Retries with backoff governed by ``retry_delays_s`` (default
-      4 attempts at 0, 5, 15+45 s offsets) on transient failures; on
+      scan. Retries the HTTP call on transient failures, waiting
+      ``retry_delays_s`` between attempts (default 5, 15 and 45 s); on
       deterministic failure (``_NoPressureLevelData``) bails to AFGL
       immediately. If the observation starts before
       ``_OM_HRRR_ARCHIVE_START`` (the gfs_hrrr pressure-level archive
@@ -151,6 +151,7 @@ def attach_profile(
             )
         else:
             last_exc: Exception | None = None
+            fetched = None
             for attempt, delay in enumerate((0.0,) + retry_delays_s):
                 if delay > 0:
                     _log.info(
@@ -161,26 +162,9 @@ def attach_profile(
                     )
                     time.sleep(delay)
                 try:
-                    p_grid, t_grid, h_grid, hour_unix_s, meta = _fetch_open_meteo(
+                    fetched = _fetch_open_meteo(
                         _VLA_LAT, _VLA_LON, date_start, date_end
                     )
-                    p_grid, t_grid, h_grid = _stitch_afgl_upper(
-                        p_grid, t_grid, h_grid, afgl_climatology
-                    )
-                    (
-                        pressure_per_scan,
-                        temperature_per_scan,
-                        h2o_vmr_per_scan,
-                    ) = _pick_hourly_per_scan_and_clip(
-                        p_grid,
-                        t_grid,
-                        h_grid,
-                        hour_unix_s,
-                        scan_starts,
-                        per_scan_surface_hPa,
-                    )
-                    open_meteo_query = meta
-                    used_source = "open_meteo"
                     break
                 except _NoPressureLevelData as exc:
                     _log.warning(
@@ -201,6 +185,24 @@ def attach_profile(
                     afgl_climatology,
                     last_exc,
                 )
+            if fetched is not None:
+                p_grid, t_grid, h_grid, hour_unix_s, open_meteo_query = fetched
+                p_grid, t_grid, h_grid = _stitch_afgl_upper(
+                    p_grid, t_grid, h_grid, afgl_climatology
+                )
+                (
+                    pressure_per_scan,
+                    temperature_per_scan,
+                    h2o_vmr_per_scan,
+                ) = _pick_hourly_per_scan_and_clip(
+                    p_grid,
+                    t_grid,
+                    h_grid,
+                    hour_unix_s,
+                    scan_starts,
+                    per_scan_surface_hPa,
+                )
+                used_source = "open_meteo"
 
     if used_source is None:
         (

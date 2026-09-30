@@ -273,6 +273,36 @@ def test_attach_profile_falls_back_to_afgl_on_fetch_error(
     assert "atm_pressure" in ds.data_vars
 
 
+def test_attach_profile_raises_on_post_processing_error_without_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the HTTP call is retried; a local processing bug must raise."""
+    import astropy.units as u
+
+    import tipopac.atmosphere as atm_mod
+
+    calls = {"n": 0}
+
+    def _fake_fetch(*args: object, **kwargs: object) -> object:
+        calls["n"] += 1
+        pressure = np.array([800.0, 500.0]) * u.hPa
+        temperature = np.array([[280.0, 240.0]]) * u.K
+        h2o_vmr = np.array([[1e-3, 1e-5]]) * u.dimensionless_unscaled
+        return pressure, temperature, h2o_vmr, np.array([0.0]), {}
+
+    def _broken(*args: object, **kwargs: object) -> object:
+        raise ValueError("simulated stitch bug")
+
+    monkeypatch.setattr(atm_mod, "_fetch_open_meteo", _fake_fetch)
+    monkeypatch.setattr(atm_mod, "_stitch_afgl_upper", _broken)
+    monkeypatch.setattr(atm_mod.time, "sleep", lambda _s: None)
+
+    ds = _make_fitted_ds(freqs_Hz=[22.2e9])
+    with pytest.raises(ValueError, match="simulated stitch bug"):
+        attach_profile(ds, source="open-meteo")
+    assert calls["n"] == 1
+
+
 def test_attach_profile_pre_2021_skips_open_meteo_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

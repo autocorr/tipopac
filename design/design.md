@@ -750,8 +750,9 @@ dataset that already has `atm_pressure` is a no-op.
   relative humidity) on 825 → 100 hPa in 25 hPa steps, topped
   unblended with the `afgl_climatology` levels up to 1 hPa.
   The fetch covers the full observation UTC date span;
-  the closest hourly slice is selected per scan. Transient failures
-  retry with backoff (default 4 attempts at offsets 0, 5, 15, 45 s).
+  the closest hourly slice is selected per scan. Transient HTTP failures
+  retry with backoff (default 4 attempts, waiting 5, 15 and 45 s); the
+  local stitch and per-scan pick are not retried and raise on error.
   Deterministic failure (no pressure-level data in the response —
   date predates the gfs_hrrr archive, ≈ 2021-03-23) bails to AFGL
   immediately without retrying.
