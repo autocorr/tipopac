@@ -5,7 +5,12 @@ import logging
 import numpy as np
 import pytest
 
-from tipopac.readers.base import _apply_selection, _drop_empty_scans, _nearest_idx
+from tipopac.readers.base import (
+    _apply_selection,
+    _drop_empty_scans,
+    _fill_missing_tcal,
+    _nearest_idx,
+)
 
 
 def _axis(n: int) -> np.ndarray:
@@ -116,3 +121,26 @@ def test_nearest_idx_clamps_at_both_edges() -> None:
     np.testing.assert_array_equal(
         _nearest_idx(ref, np.array([-1e6, 1e6])), [0, ref.size - 1]
     )
+
+
+def test_fill_missing_tcal_stays_within_the_band(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # spws 0-1 are K, 2-4 are Ka; ea01 lacks the first Ka spw and all of K.
+    bands = np.array(["K", "K", "Ka", "Ka", "Ka"])
+    freqs = np.array([20.0, 21.0, 30.0, 31.0, 33.0])
+    tcal = np.array(
+        [
+            [[1.0, 1.1], [2.0, 2.1], [3.0, 3.1], [4.0, 4.1], [5.0, 5.1]],
+            [[np.nan] * 2, [np.nan] * 2, [np.nan] * 2, [4.0, 4.1], [5.0, 5.1]],
+        ],
+        dtype=np.float32,
+    )
+    with caplog.at_level(logging.WARNING, logger="tipopac.readers.base"):
+        _fill_missing_tcal(tcal, ["ea00", "ea01"], [10, 11, 12, 13, 14], bands, freqs)
+    np.testing.assert_array_equal(tcal[1, 2], tcal[1, 3])
+    assert np.isnan(tcal[1, :2]).all()
+    np.testing.assert_array_equal(tcal[0, 2], np.float32([3.0, 3.1]))
+    msgs = [rec.getMessage() for rec in caplog.records]
+    assert sum("using spw 13" in m for m in msgs) == 1
+    assert sum("no same-band spw" in m for m in msgs) == 2

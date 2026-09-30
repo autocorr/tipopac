@@ -277,4 +277,39 @@ def build_canonical_dataset(
             "observatory": "VLA",
         },
     )
+    _fill_missing_tcal(
+        tcal_ref, ant_names, tip_spws, spw_bands[tip_spws], spw_freq[tip_spws]
+    )
     return despike_encoder(ds)
+
+
+def _fill_missing_tcal(
+    tcal_ref: np.ndarray,
+    ant_names: np.ndarray | list[str],
+    tip_spws: list[int],
+    bands: np.ndarray,
+    freqs: np.ndarray,
+) -> None:
+    """Fill missing Tcal in place from the nearest-frequency spw of the same band."""
+    for a in range(tcal_ref.shape[0]):
+        missing = np.isnan(tcal_ref[a]).any(axis=-1)
+        for w in np.flatnonzero(missing):
+            donors = np.flatnonzero(~missing & (bands == bands[w]))
+            if donors.size == 0:
+                _log.warning(
+                    "No CALDEVICE Tcal for antenna %s spw %d (band %s) and no "
+                    "same-band spw to copy; its cells will fail",
+                    ant_names[a],
+                    tip_spws[w],
+                    bands[w],
+                )
+                continue
+            src = donors[np.argmin(np.abs(freqs[donors] - freqs[w]))]
+            tcal_ref[a, w] = tcal_ref[a, src]
+            _log.warning(
+                "No CALDEVICE Tcal for antenna %s spw %d; using spw %d (band %s)",
+                ant_names[a],
+                tip_spws[w],
+                tip_spws[src],
+                bands[w],
+            )

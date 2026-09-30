@@ -223,11 +223,7 @@ def _read_caldevice(
     tip_spws: list[int],
     spw_to_idx: dict[int, int],
 ) -> np.ndarray:
-    """Return tcal_ref (n_ant, n_spw, 2) float32 from CALDEVICE row 0 (noise tube).
-
-    Missing (ant, spw) cells are filled by copying from the previous spw
-    (matching v2.6's fallback at task_tipopac.py:1003–1007).
-    """
+    """Return tcal_ref (n_ant, n_spw, 2) from CALDEVICE row 0; NaN where missing."""
     _table = import_casatools().table
 
     n_spw = len(tip_spws)
@@ -249,12 +245,6 @@ def _read_caldevice(
             w = spw_to_idx[s]
             out[a, w, 0] = float(nc[0, 0, row])  # noise tube, R
             out[a, w, 1] = float(nc[0, 1, row])  # noise tube, L
-
-    # fill NaN cells by propagating the previous spw (v2.6 fallback)
-    for a in range(n_ant):
-        for wi in range(1, n_spw):
-            if np.isnan(out[a, wi, 0]):
-                out[a, wi] = out[a, wi - 1]
 
     return out
 

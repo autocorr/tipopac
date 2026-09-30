@@ -308,7 +308,7 @@ Data variables — inputs (filled by readers)
   switched_sum  (scan, antenna, spw, polarization, time)   float32
   zenith_angle  (scan, antenna, time)                      float32   deg
   azimuth       (scan, antenna, time)                      float32   deg raw AZELGEO encoder; the VLA wrap lets it exceed 360
-  tcal_ref      (antenna, spw, polarization)               float32   K   (CALDEVICE row 0)
+  tcal_ref      (antenna, spw, polarization)               float32   K   (CALDEVICE row 0; a missing cell copies the nearest-frequency spw of its band)
   weather_T     (scan, time)                               float32   K   surface kinetic T
   weather_P     (scan, time)                               float32   Pa
   weather_RH    (scan, time)                               float32   fractional (0–1)

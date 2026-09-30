@@ -291,11 +291,7 @@ def _read_caldevice(
     spw_to_idx: dict[int, int],
     spw_id_to_idx: dict[str, int],
 ) -> np.ndarray:
-    """Return tcal_ref (n_ant, n_spw, 2) float32 from CalDevice (noise tube).
-
-    Missing (ant, spw) cells are filled by copying from the previous spw,
-    matching v2.6's fallback at task_tipopac.py:1003–1007.
-    """
+    """Return tcal_ref (n_ant, n_spw, 2) from CalDevice load 0; NaN where missing."""
     n_spw = len(tip_spws)
     out = np.full((n_ant, n_spw, 2), np.nan, dtype=np.float32)
 
@@ -317,12 +313,6 @@ def _read_caldevice(
         ncols = int(parts[2])  # number of cal loads
         out[a, w, 0] = float(parts[3])  # receptor R, noise tube (load 0)
         out[a, w, 1] = float(parts[3 + ncols])  # receptor L, noise tube (load 0)
-
-    # fill NaN cells by propagating the previous spw (v2.6 fallback)
-    for a in range(n_ant):
-        for wi in range(1, n_spw):
-            if np.isnan(out[a, wi, 0]):
-                out[a, wi] = out[a, wi - 1]
 
     return out
 
