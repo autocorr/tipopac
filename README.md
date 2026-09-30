@@ -41,15 +41,20 @@ The example below runs the pipeline and produces caltables and plots:
 ```python
 from tipopac import tipopac
 
-result = tipopac(
-    "data/tip_test.ms",
-    n_workers=8,                           # am-grid and Stage-A pool size (None = serial)
-    output_dir="run",                      # optional
-)
+if __name__ == "__main__":
+    result = tipopac(
+        "data/tip_test.ms",
+        n_workers=8,                       # am-grid and Stage-A pool size (None = serial)
+        output_dir="run",                  # optional
+    )
 
-ds = result.dataset                        # xarray.Dataset
-print(ds["tau_zenith"], ds["pwv"], ds["tcal_fit"])
+    ds = result.dataset                    # xarray.Dataset
+    print(ds["tau_zenith"], ds["pwv"], ds["tcal_fit"])
 ```
+
+With `n_workers` set, the Stage-A fit starts worker processes with the
+`spawn` method, which re-imports the calling script. In a script, keep the
+pipeline calls under `if __name__ == "__main__":`; notebooks need no guard.
 
 For staged / notebook use, instantiate the class directly and inspect the
 dataset between stages:
