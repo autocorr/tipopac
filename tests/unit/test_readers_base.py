@@ -5,11 +5,14 @@ import logging
 import numpy as np
 import pytest
 
+from tipopac import schema
 from tipopac.readers.base import (
     _apply_selection,
     _drop_empty_scans,
     _fill_missing_tcal,
+    _flag_missing_pointing,
     _nearest_idx,
+    _sample_pointing,
 )
 
 
@@ -146,3 +149,32 @@ def test_fill_missing_tcal_stays_within_the_band(
     msgs = [rec.getMessage() for rec in caplog.records]
     assert sum("using spw 13" in m for m in msgs) == 1
     assert sum("no same-band spw" in m for m in msgs) == 2
+
+
+def test_sample_pointing_blanks_samples_in_a_pointing_gap() -> None:
+    point_t = np.array([0.0, 1.0, 2.0, 10.0, 11.0])
+    point_za = point_t * 2.0
+    ts = np.array([1.1, 2.9, 6.0, 9.2, 13.5])
+    za, az = _sample_pointing(point_t, point_za, point_t, ts)
+    np.testing.assert_array_equal(np.isnan(za), [False, False, True, False, True])
+    np.testing.assert_array_equal(np.isnan(za), np.isnan(az))
+    np.testing.assert_array_equal(za[[0, 1, 3]], np.float32([2.0, 4.0, 20.0]))
+
+
+def test_flag_missing_pointing_ors_no_data_and_warns(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    za = np.zeros((1, 2, 3), dtype=np.float32)
+    za[0, 1, 1] = np.nan
+    za[0, :, 2] = np.nan  # pad position
+    time_utc = np.array([[0.0, 1.0, np.nan]])
+    flag = np.zeros((1, 2, 1, 2, 3), dtype=np.uint8)
+    flag[0, 1, 0, :, 1] = schema.FlagBit.ONLINE
+    with caplog.at_level(logging.WARNING, logger="tipopac.readers.base"):
+        _flag_missing_pointing(flag, za, za.copy(), time_utc, ["ea00", "ea01"])
+    no_data = int(schema.FlagBit.NO_DATA)
+    assert (flag[0, 0, 0, :, :2] == 0).all()
+    assert (flag[0, 1, 0, :, 1] == no_data | int(schema.FlagBit.ONLINE)).all()
+    assert (flag[..., 2] == no_data).all()
+    msgs = [rec.getMessage() for rec in caplog.records]
+    assert msgs == ["No POINTING near 1 samples of antenna ea01; flagged as no data"]

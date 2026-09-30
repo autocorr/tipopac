@@ -23,6 +23,8 @@ from tipopac.pointing import despike_encoder
 
 _log = logging.getLogger(__name__)
 
+_POINTING_GAP_FACTOR = 2.0
+
 
 class TippingReader(Protocol):
     """Parse a tipping-data source into the canonical xarray.Dataset (design.md §4)."""
@@ -158,6 +160,24 @@ def _nearest_idx(ref_times: np.ndarray, query_times: np.ndarray) -> np.ndarray:
     return idx
 
 
+def _sample_pointing(
+    point_t: np.ndarray,
+    point_za: np.ndarray,
+    point_az: np.ndarray,
+    ts: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Nearest-row (za, az) at *ts*; NaN beyond two pointing intervals from any row."""
+    idx = _nearest_idx(point_t, ts)
+    za = point_za[idx].astype(np.float32)
+    az = point_az[idx].astype(np.float32)
+    if len(point_t) >= 2:
+        max_gap = _POINTING_GAP_FACTOR * float(np.median(np.diff(point_t)))
+        far = np.abs(ts - point_t[idx]) > max_gap
+        za[far] = np.nan
+        az[far] = np.nan
+    return za, az
+
+
 def _map_ids(ids: np.ndarray, key: Callable[[Any], int]) -> np.ndarray:
     """Map an id column to row indices through `key`, which returns -1 when unmapped."""
     uniq, inv = np.unique(ids, return_inverse=True)
@@ -240,6 +260,7 @@ def build_canonical_dataset(
     _fill_missing_tcal(
         tcal_ref, ant_names, tip_spws, spw_bands[tip_spws], spw_freq[tip_spws]
     )
+    _flag_missing_pointing(flag, zenith_angle, azimuth, time_utc, ant_names)
     ds = xr.Dataset(
         data_vars={
             "switched_diff": (
@@ -281,6 +302,27 @@ def build_canonical_dataset(
         },
     )
     return despike_encoder(ds)
+
+
+def _flag_missing_pointing(
+    flag: np.ndarray,
+    zenith_angle: np.ndarray,
+    azimuth: np.ndarray,
+    time_utc: np.ndarray,
+    ant_names: np.ndarray | list[str],
+) -> None:
+    """OR ``NO_DATA`` into *flag* in place wherever a sample has no pointing."""
+    missing = ~(np.isfinite(zenith_angle) & np.isfinite(azimuth))
+    flag[np.broadcast_to(missing[:, :, None, None, :], flag.shape)] |= np.uint8(
+        schema.FlagBit.NO_DATA
+    )
+    in_scan = missing & np.isfinite(time_utc)[:, None, :]
+    for a in np.flatnonzero(in_scan.any(axis=(0, 2))):
+        _log.warning(
+            "No POINTING near %d samples of antenna %s; flagged as no data",
+            int(in_scan[:, a].sum()),
+            ant_names[a],
+        )
 
 
 def _fill_missing_tcal(

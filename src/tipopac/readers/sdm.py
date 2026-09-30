@@ -31,7 +31,7 @@ from tipopac.readers.base import (
     _apply_selection,
     _drop_empty_scans,
     _map_ids,
-    _nearest_idx,
+    _sample_pointing,
     _scatter_syspower,
     _slot_indices,
     _slot_medians,
@@ -480,9 +480,9 @@ def _build_dataset(
         for a in range(n_ant):
             if len(point_t[a]) == 0:
                 continue
-            idx = _nearest_idx(point_t[a], ts)
-            zenith_angle[i, a, :n_t] = point_za[a][idx].astype(np.float32)
-            azimuth[i, a, :n_t] = point_az[a][idx].astype(np.float32)
+            zenith_angle[i, a, :n_t], azimuth[i, a, :n_t] = _sample_pointing(
+                point_t[a], point_za[a], point_az[a], ts
+            )
 
         # --- SysPower: one scan-wide mask then iterate rows ---
         t0_ns = int(scan_t_start[sc] * 1e9)

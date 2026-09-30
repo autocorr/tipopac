@@ -68,24 +68,6 @@ def test_supports_accepts_sdm_layout(tmp_path: Path) -> None:
     assert SDMReader.supports(tmp_path)
 
 
-def test_nearest_idx_basic() -> None:
-    from tipopac.readers.sdm import _nearest_idx
-
-    ref = np.array([0.0, 1.0, 2.0, 3.0])
-    q = np.array([0.4, 0.6, 1.9, 3.5])
-    idx = _nearest_idx(ref, q)
-    np.testing.assert_array_equal(idx, [0, 1, 2, 3])
-
-
-def test_nearest_idx_exact_match() -> None:
-    from tipopac.readers.sdm import _nearest_idx
-
-    ref = np.array([10.0, 20.0, 30.0])
-    q = np.array([10.0, 20.0, 30.0])
-    idx = _nearest_idx(ref, q)
-    np.testing.assert_array_equal(idx, [0, 1, 2])
-
-
 def test_constructor_stores_selection_unchanged(tmp_path: Path) -> None:
     """`scans` / `bands` are stored raw and validated only at read()."""
     from tipopac.readers.sdm import SDMReader

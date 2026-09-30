@@ -222,6 +222,9 @@ clock, so any antenna with data yields the same axis). A scan with no
 SYSPOWER samples is dropped with a warning — or raises if it was
 explicitly requested — via the shared `_drop_empty_scans` helper.
 
+Each sample takes the nearest POINTING row of its antenna. A sample more
+than twice the antenna's median POINTING interval from any row gets NaN
+pointing and the `no_data` flag, with a WARNING per antenna.
 `build_canonical_dataset` ends with `pointing.despike_encoder`, so both
 readers emit the same pointing. The VLA encoder has isolated single-bit
 errors (jumps of 360°/256 … 360°/8). Per (scan, antenna), a
@@ -317,7 +320,7 @@ Data variables — inputs (filled by readers)
   flag          (scan, antenna, spw, polarization, time)   uint8     reason bitmask, 0 = unflagged
 
 Flag bits (schema.FlagBit; CF flag_masks/flag_meanings on the NetCDF var)
-  1  no_data    reader: no SYSPOWER row, or the NaN pad
+  1  no_data    reader: no SYSPOWER row, no POINTING row within 2 intervals, or the NaN pad
   2  online     MS FLAG_CMD / SDM Flag.xml
   4  user       user flag file
   8  shadow     geometric antenna shadowing (§8)
