@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Hashable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -334,6 +334,8 @@ class TippingAnalysis:
         self._versions = _software_versions()
         ds.attrs["software_versions"] = json.dumps(self._versions)
         self._grids: dict[int, PwvGrid] = {}
+        self._fit_vars: set[Hashable] = set()
+        self._fit_attrs: set[Hashable] = set()
 
     @classmethod
     def from_path(
@@ -541,6 +543,7 @@ class TippingAnalysis:
         Calls [`build_atm_grids`][tipopac.TippingAnalysis.build_atm_grids]
         first if no grids exist yet, forwarding `n_workers`. Arguments
         match the like-named parameters of [`tipopac`][tipopac.tipopac].
+        A repeat call first removes every output of the previous call.
         Raises `ValueError` on an unknown `mode`.
         """
         if mode not in _INDEPENDENT_TO_BACKEND:
@@ -548,15 +551,44 @@ class TippingAnalysis:
                 f"mode must be one of {tuple(_INDEPENDENT_TO_BACKEND)!r}, got {mode!r}"
             )
 
-        from tipopac import fit
-        from tipopac.anchor import attach_stage_b, compute_t_mean_grid
-        from tipopac.clouds import attach_cloud_diagnostics
-
         # Stage A + Stage B. Build grids if not done already; the grid
         # drives both the Stage A T_mean input and the Stage B PWV anchor
         # against τ_z(ν).
         if not self._grids:
             self.build_atm_grids(n_workers=n_workers)
+
+        stale = self._fit_vars & set(self._ds.variables)
+        for name in sorted(stale, key=lambda n: n in self._ds.dims):
+            del self._ds[name]
+        for key in self._fit_attrs:
+            self._ds.attrs.pop(key, None)
+        vars_before = set(self._ds.variables)
+        attrs_before = set(self._ds.attrs)
+        try:
+            self._run_fit(
+                mode,
+                n_workers=n_workers,
+                spillover_model=spillover_model,
+                group_duration_s=group_duration_s,
+                min_airmass_span=min_airmass_span,
+            )
+        finally:
+            self._fit_vars = set(self._ds.variables) - vars_before
+            self._fit_attrs = set(self._ds.attrs) - attrs_before
+
+    def _run_fit(
+        self,
+        mode: str,
+        *,
+        n_workers: int | None,
+        spillover_model: bool,
+        group_duration_s: float | None,
+        min_airmass_span: float,
+    ) -> None:
+        """Stage A, Stage B, the cloud diagnostics and Stage C on ``self._ds``."""
+        from tipopac import fit
+        from tipopac.anchor import attach_stage_b, compute_t_mean_grid
+        from tipopac.clouds import attach_cloud_diagnostics
 
         freqs_Hz = self._ds.coords["frequency"].values
         # `_grids` is keyed by the scan_id *value* (matches the rest of

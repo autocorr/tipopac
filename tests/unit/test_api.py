@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 import xarray as xr
 
+from tests.factories import make_pwv_grid, make_tipping_dataset
 from tipopac.api import TippingAnalysis, _module_version
 from tipopac.atmgrid import PwvGrid
 
@@ -309,3 +310,20 @@ def test_staged_methods_share_tipopac_parameter_names(method: str) -> None:
     params = set(inspect.signature(getattr(TippingAnalysis, method)).parameters)
     undocumented = params - documented - {"self", "cls"}
     assert not undocumented, f"{method}: {sorted(undocumented)} not in tipopac()"
+
+
+def test_refit_with_new_mode_and_grouping_starts_clean() -> None:
+    ds = make_tipping_dataset(n_scan=3, n_ant=2)
+    ta = TippingAnalysis(ds, Path("fake.ms"))
+    ta._grids = {int(s): make_pwv_grid() for s in ds["scan"].values}
+    ta.fit(group_duration_s=None, spillover_model=False)
+    assert ta.dataset.sizes["group"] == 1
+    assert "sigma_T0" in ta.dataset
+
+    ta.fit("independent_tau_solve", group_duration_s=1.0, spillover_model=False)
+    assert ta.dataset is ds
+    assert ta.dataset.sizes["group"] == 3
+    assert ta.dataset["pwv"].sizes["group"] == 3
+    assert "sigma_T0" not in ta.dataset
+    assert "sigma_tcal" not in ta.dataset
+    assert ta.dataset.attrs["mode"] == "independent_tau_solve"
