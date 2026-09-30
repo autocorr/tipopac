@@ -194,7 +194,8 @@ def make_fitted_dataset(
     *with_am* is True, ``am_freq_grid`` and ``am_tau`` are populated so
     the am-overlay path runs. ``mode`` sets ``ds.attrs["mode"]`` —
     save_all dispatches Tcal-fit / c plots from it. *with_stage_c* adds
-    ``sigma_tcal``, the Stage-C output those plots also key on;
+    ``sigma_tcal`` and ``sigma_T0``, the Stage-C outputs those plots and the
+    T0 plot key on;
     *with_pwv* adds the Stage-B anchor vars and the object-dtype
     ``pwv_profile_source``.
     """
@@ -282,6 +283,10 @@ def make_fitted_dataset(
         data_vars["sigma_tcal"] = (
             ("scan", "antenna", "spw", "polarization"),
             np.full((n_scan, n_ant, n_spw, 2), 0.05, dtype=np.float32),
+        )
+        data_vars["sigma_T0"] = (
+            ("scan", "antenna", "spw", "polarization"),
+            np.full((n_scan, n_ant, n_spw, 2), 1.0, dtype=np.float32),
         )
 
     if with_am:

@@ -12,6 +12,7 @@ Public surface:
   ``PlotData.tau_vs_frequency(scans=None)``
   ``PlotData.tcal_vs_frequency(scans=None, kind="fit")``
   ``PlotData.c_vs_frequency(scans=None)``
+  ``PlotData.t0_vs_frequency(scans=None)``
   ``PlotData.save_all(out_dir)`` — write every plot ``.html`` file.
 """
 
@@ -75,6 +76,7 @@ _RESIDUAL_RMS_COLOR_MAX_K: float = 100.0
 _TAU_Y_DOMAIN: tuple[float, float] = (3e-3, 1.0)
 _TCAL_Y_DOMAIN_K: tuple[float, float] = (0.0, 12.0)
 _C_Y_DOMAIN: tuple[float, float] = (0.0, 2.0)
+_T0_Y_DOMAIN_K: tuple[float, float] = (0.0, 150.0)
 
 # Name of the checkbox param gating the mean overlay on the frequency plots.
 _SHOW_MEAN_PARAM = "show_mean"
@@ -364,6 +366,65 @@ class _QuantityVsFrequency(Plot):
             chart = chart.transform_calculate(**{_FEED_FIELD: _FEED_CALCULATE})
         return chart.add_params(selection).interactive()
 
+    def _feed_frame(
+        self, ds: xr.Dataset, cols: list[str], digits: int
+    ) -> tuple[pd.DataFrame, list[Any]]:
+        """Per-scan samples of *cols* (the first is plotted) and their tooltip."""
+        df = _to_df(
+            ds[cols],
+            dropna=cols[0],
+            keep=["scan", "antenna", "spw", "polarization", "frequency_GHz", *cols],
+        )
+        _round(df, frequency_GHz=3, **dict.fromkeys(cols, digits))
+        tooltip = [
+            "scan:N",
+            "antenna:N",
+            "spw:N",
+            _FEED_TOOLTIP,
+            alt.Tooltip("frequency_GHz:Q", format=".3f"),
+            *(alt.Tooltip(f"{c}:Q", format=f".{digits}f") for c in cols),
+        ]
+        return df, tooltip
+
+    def _feed_chart(
+        self,
+        df: pd.DataFrame,
+        mean_df: pd.DataFrame,
+        *,
+        value_col: str,
+        mean_col: str,
+        tooltip: list[Any],
+        y_title: str,
+        y_scale: alt.Scale,
+        value_fmt: str,
+        under: tuple[alt.Chart, ...] = (),
+    ) -> alt.LayerChart | alt.FacetChart:
+        """Per-feed scatter and mean overlay with the legend selector and "Mean" checkbox."""
+        selection, show_mean = self._controls()
+        samples = self._scatter_layer(
+            df,
+            selection=selection,
+            value_col=value_col,
+            y_title=y_title,
+            y_scale=y_scale,
+            tooltip=tooltip,
+        )
+        mean = self._mean_layer(
+            mean_df,
+            value_col=mean_col,
+            y_title=y_title,
+            y_scale=y_scale,
+            value_fmt=value_fmt,
+        )
+        return self._finalize(
+            alt.layer(*under, self._selectable(samples, selection), mean).add_params(
+                show_mean
+            ),
+            title=_scan_title(self.scans),
+            width=self.width,
+            interactive=False,
+        )
+
     def _mean_layer(
         self,
         df: pd.DataFrame,
@@ -641,55 +702,19 @@ class TcalVsFrequency(_QuantityVsFrequency):
                 alt.Tooltip("tcal_ref:Q", format=".3f"),
             ]
         else:
-            df = _to_df(
-                ds_sub[["tcal_fit", "tcal_ref"]],
-                dropna=col,
-                keep=[
-                    "scan",
-                    "antenna",
-                    "spw",
-                    "polarization",
-                    "frequency_GHz",
-                    "tcal_fit",
-                    "tcal_ref",
-                ],
-            )
-            _round(df, frequency_GHz=3, tcal_fit=3, tcal_ref=3)
-            tooltip = [
-                "scan:N",
-                "antenna:N",
-                "spw:N",
-                _FEED_TOOLTIP,
-                alt.Tooltip("frequency_GHz:Q", format=".3f"),
-                alt.Tooltip("tcal_fit:Q", format=".3f"),
-                alt.Tooltip("tcal_ref:Q", format=".3f"),
-            ]
+            df, tooltip = self._feed_frame(ds_sub, ["tcal_fit", "tcal_ref"], digits=3)
         sigma = ds_sub.get("sigma_tcal") if self.kind == "fit" else None
         mean_df = _mean_frame(_collapse(ds_sub[col], sigma), name="mean_tcal", digits=3)
 
-        y_scale = alt.Scale(domain=list(_TCAL_Y_DOMAIN_K), nice=False)
-        selection, show_mean = self._controls()
-        samples = self._scatter_layer(
+        return self._feed_chart(
             df,
-            selection=selection,
-            value_col=col,
-            y_title=y_title,
-            y_scale=y_scale,
-            tooltip=tooltip,
-        )
-        mean = self._mean_layer(
             mean_df,
-            value_col="mean_tcal",
+            value_col=col,
+            mean_col="mean_tcal",
+            tooltip=tooltip,
             y_title=y_title,
+            y_scale=alt.Scale(domain=list(_TCAL_Y_DOMAIN_K), nice=False),
             value_fmt=".3f",
-            y_scale=y_scale,
-        )
-
-        return self._finalize(
-            alt.layer(self._selectable(samples, selection), mean).add_params(show_mean),
-            title=_scan_title(self.scans),
-            width=self.width,
-            interactive=False,
         )
 
 
@@ -709,19 +734,9 @@ class CVsFrequency(_QuantityVsFrequency):
         y_title = "Cal. device scaling (c = T_cal,fit / T_cal,ref)"
 
         c_da = ds_sub["tcal_fit"] / ds_sub["tcal_ref"]
-        df = _to_df(
-            c_da,
-            name="c_ratio",
-            keep=[
-                "scan",
-                "antenna",
-                "spw",
-                "polarization",
-                "frequency_GHz",
-                "c_ratio",
-            ],
+        df, tooltip = self._feed_frame(
+            ds_sub.assign(c_ratio=c_da), ["c_ratio"], digits=4
         )
-        _round(df, frequency_GHz=3, c_ratio=4)
 
         sigma = ds_sub.get("sigma_tcal")
         if sigma is not None:
@@ -734,33 +749,16 @@ class CVsFrequency(_QuantityVsFrequency):
             .mark_rule(color=self.COLOR_REF, strokeDash=[4, 2], strokeWidth=0.8)
             .encode(y=alt.Y("c:Q", title=y_title, scale=y_scale))
         )
-        selection, show_mean = self._controls()
-        samples = self._scatter_layer(
+        return self._feed_chart(
             df,
-            selection=selection,
+            mean_df,
             value_col="c_ratio",
+            mean_col="mean_c",
+            tooltip=tooltip,
             y_title=y_title,
             y_scale=y_scale,
-            tooltip=[
-                "scan:N",
-                "antenna:N",
-                "spw:N",
-                _FEED_TOOLTIP,
-                alt.Tooltip("frequency_GHz:Q", format=".3f"),
-                alt.Tooltip("c_ratio:Q", format=".4f"),
-            ],
-        )
-        mean = self._mean_layer(
-            mean_df, value_col="mean_c", y_title=y_title, y_scale=y_scale
-        )
-
-        return self._finalize(
-            alt.layer(ref, self._selectable(samples, selection), mean).add_params(
-                show_mean
-            ),
-            title=_scan_title(self.scans),
-            width=self.width,
-            interactive=False,
+            value_fmt=".4f",
+            under=(ref,),
         )
 
 
@@ -1625,6 +1623,34 @@ class MeasuredOpacityTable(_OpacityTablePage):
         return [(*row[:3], row[3] / 1e9, *row[4:]) for row in rows]
 
 
+class T0VsFrequency(_QuantityVsFrequency):
+    """Stage-C receiver temperature T0 = A/B vs frequency.
+
+    Per-(antenna, spw, feed) scatter, circles for L and triangles for R, and a
+    1/σ²-weighted firebrick mean from ``sigma_T0``. Carries the two-column
+    per-(antenna, feed) legend selector and the "Mean" checkbox.
+    """
+
+    HAS_FEEDS = True
+
+    def build(self) -> alt.LayerChart | alt.FacetChart:
+        ds_sub = self.ds_sub
+        sigma = ds_sub.get("sigma_T0")
+        cols = ["T0"] if sigma is None else ["T0", "sigma_T0"]
+        df, tooltip = self._feed_frame(ds_sub, cols, digits=2)
+        mean_df = _mean_frame(_collapse(ds_sub["T0"], sigma), name="mean_T0", digits=2)
+        return self._feed_chart(
+            df,
+            mean_df,
+            value_col="T0",
+            mean_col="mean_T0",
+            tooltip=tooltip,
+            y_title="Receiver temperature T0 (Stage C) [K]",
+            y_scale=alt.Scale(domain=list(_T0_Y_DOMAIN_K), nice=False),
+            value_fmt=".2f",
+        )
+
+
 class PlotData:
     """Wrap the canonical tipopac dataset and dispatch the four plot types.
 
@@ -1649,6 +1675,9 @@ class PlotData:
 
     def c_vs_frequency(self, scans: int | list[int] | None = None) -> CVsFrequency:
         return CVsFrequency(self.ds, scans)
+
+    def t0_vs_frequency(self, scans: int | list[int] | None = None) -> T0VsFrequency:
+        return T0VsFrequency(self.ds, scans)
 
     def atmospheric_profile(
         self, scan: int | None = None, temperature_unit: str = "C"
@@ -1775,3 +1804,6 @@ class PlotData:
                 out / "tcal_fit_vs_frequency",
             )
             _save_one(self.c_vs_frequency, out / "c_vs_frequency")
+
+        if "sigma_T0" in self.ds.data_vars:
+            _save_one(self.t0_vs_frequency, out / "t0_vs_frequency")

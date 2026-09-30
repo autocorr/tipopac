@@ -949,9 +949,10 @@ both pols, fitted curve overlaid, labelled with `T0_tip` and
 a τ vs frequency log-scatter with optional am τ(ν) overlay from
 `am_freq_grid` / `am_tau`, and — when a Tcal scale was fitted
 (`sigma_tcal` present, or the legacy joint fit) — a `T_cal` vs frequency and a
-`c = T_cal,fit / T_cal,ref` plot. Each frequency scatter carries a
-legend-bound identity selector and a checkbox over the mean overlay. On
-the `T_cal` and `c` scatters that identity is the `(antenna, feed)` pair —
+`c = T_cal,fit / T_cal,ref` plot; when Stage C ran (`sigma_T0` present),
+a Stage-C `T0` vs frequency plot on a fixed 0–150 K axis. Each frequency
+scatter carries a legend-bound identity selector and a checkbox over the
+mean overlay. On the `T_cal`, `c` and `T0` scatters that identity is the `(antenna, feed)` pair —
 L circles, R triangles, coloured to match, behind a two-column legend, so
 a single-feed fault cannot hide — while the τ scatter, whose τ is fit
 jointly over both feeds, keeps a per-antenna selector and drops the

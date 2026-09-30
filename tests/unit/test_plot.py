@@ -32,7 +32,7 @@ def _tooltip_fields(layer_spec: dict) -> list[str]:
 
 
 # The charts whose quantity carries a polarization dim, and so a per-feed legend.
-_FEED_CHARTS = ("tcal_fit", "tcal_ref", "c")
+_FEED_CHARTS = ("tcal_fit", "tcal_ref", "c", "t0")
 
 
 def _identity_field(kind: str) -> str:
@@ -217,16 +217,17 @@ def test_summary_mean_tau_survives_a_zero_tau_err_antenna() -> None:
 
 
 def _frequency_charts(pd_obj: PlotData) -> dict[str, alt.LayerChart]:
-    """The four *-vs-frequency charts that carry the antenna selector."""
+    """The *-vs-frequency charts that carry the antenna selector."""
     return {
         "tau": pd_obj.tau_vs_frequency().build(),
         "tcal_fit": pd_obj.tcal_vs_frequency(kind="fit").build(),
         "tcal_ref": pd_obj.tcal_vs_frequency(kind="ref").build(),
         "c": pd_obj.c_vs_frequency().build(),
+        "t0": pd_obj.t0_vs_frequency().build(),
     }
 
 
-@pytest.mark.parametrize("kind", ["tau", "tcal_fit", "tcal_ref", "c"])
+@pytest.mark.parametrize("kind", ["tau", "tcal_fit", "tcal_ref", "c", "t0"])
 def test_frequency_charts_carry_antenna_controls(kind: str) -> None:
     """Every *-vs-frequency chart gets the legend selector and mean toggle."""
     ds = _make_plot_ds(n_ant=4, n_spw=3, success=True, with_am=True)
@@ -245,7 +246,7 @@ def test_frequency_charts_carry_antenna_controls(kind: str) -> None:
     assert samples["opacity"]["value"] == 0.08
 
 
-@pytest.mark.parametrize("kind", ["tau", "tcal_fit", "tcal_ref", "c"])
+@pytest.mark.parametrize("kind", ["tau", "tcal_fit", "tcal_ref", "c", "t0"])
 def test_frequency_charts_compile_to_vega(kind: str) -> None:
     """Full Vega-Lite → Vega compile: catches invalid params/transforms.
 
@@ -950,6 +951,23 @@ def test_save_all_emits_tcal_fit_and_c_when_stage_c_ran(tmp_path: Path) -> None:
     PlotData(ds).save_all(tmp_path)
     assert (_g(tmp_path) / "tcal_fit_vs_frequency.html").exists()
     assert (_g(tmp_path) / "c_vs_frequency.html").exists()
+
+
+def test_t0_vs_frequency_plots_t0_with_a_fixed_axis() -> None:
+    ds = _make_plot_ds(n_spw=3, success=True, with_stage_c=True)
+    spec = PlotData(ds).t0_vs_frequency(scans=1).build().to_dict()
+    assert len(spec["layer"]) == 2
+    samples = spec["layer"][0]
+    assert samples["encoding"]["y"]["field"] == "T0"
+    assert samples["encoding"]["y"]["scale"]["domain"] == [0.0, 150.0]
+    assert {"T0", "sigma_T0", "polarization"} <= set(_tooltip_fields(samples))
+
+
+def test_save_all_emits_t0_only_when_stage_c_ran(tmp_path: Path) -> None:
+    PlotData(_make_plot_ds(success=True)).save_all(tmp_path / "a")
+    assert not (_g(tmp_path / "a") / "t0_vs_frequency.html").exists()
+    PlotData(_make_plot_ds(success=True, with_stage_c=True)).save_all(tmp_path / "b")
+    assert (_g(tmp_path / "b") / "t0_vs_frequency.html").exists()
 
 
 def test_save_all_emits_tcal_fit_and_c_in_solve_mode(tmp_path: Path) -> None:
