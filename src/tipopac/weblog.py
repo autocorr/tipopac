@@ -36,7 +36,7 @@ _AGGREGATE_PLOTS: tuple[tuple[str, str], ...] = (
     ("tcal_fit_vs_frequency.html", "T_cal (fit) vs frequency"),
     ("tcal_ref_vs_frequency.html", "T_cal (ref) vs frequency"),
     ("c_vs_frequency.html", "c = T_cal,fit / T_cal,ref"),
-    ("t0_vs_frequency.html", "T0 (Stage C) vs frequency"),
+    ("t0_vs_frequency.html", "T0 vs frequency"),
     ("atmospheric_profile.html", "Atmospheric profile"),
     ("fit_quality_heatmap.html", "Fit quality heatmap"),
     ("residual_rms_heatmap.html", "Residual RMS heatmap"),
