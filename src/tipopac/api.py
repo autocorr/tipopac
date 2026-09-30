@@ -199,6 +199,7 @@ def tipopac(
     min_airmass_span: float = DEFAULT_MIN_AIRMASS_SPAN,
     n_workers: int | None = None,
     output_dir: str | Path | None = Path("."),
+    plot_elevation_curves: bool = False,
     caltable_opacity: bool = True,
     caltable_tcal: bool = True,
 ) -> Result:
@@ -278,6 +279,10 @@ def tipopac(
         Dataset), ``model_opacity.tsv`` (Stage-B τ(ν) at the
         representative PWV), the interactive ``.html`` plots, and the
         ``index.html`` weblog.
+    plot_elevation_curves:
+        Also write one elevation-curve plot per successfully fit
+        ``(scan, antenna, spw)``. Default ``False``: the curves are slow to
+        write and large on disk.
     caltable_opacity:
         Write a CASA TOpac caltable to ``output_dir/tipopac.opacity``;
         default ``True``, for MS and SDM input alike. No effect when
@@ -314,6 +319,7 @@ def tipopac(
     if output_dir is not None:
         ta.write_outputs(
             output_dir,
+            plot_elevation_curves=plot_elevation_curves,
             caltable_opacity=caltable_opacity,
             caltable_tcal=caltable_tcal,
         )
@@ -632,11 +638,17 @@ class TippingAnalysis:
         )
         self._mode = mode
 
-    def plot(self, out_dir: str | Path) -> None:
-        """Write every diagnostic plot as interactive HTML into `out_dir`."""
+    def plot(self, out_dir: str | Path, *, plot_elevation_curves: bool = False) -> None:
+        """Write every diagnostic plot as interactive HTML into `out_dir`.
+
+        `plot_elevation_curves` matches the like-named parameter of
+        [`tipopac`][tipopac.tipopac].
+        """
         from tipopac.plot import PlotData
 
-        PlotData(self._ds).save_all(out_dir=Path(out_dir))
+        PlotData(self._ds).save_all(
+            out_dir=Path(out_dir), plot_elev=plot_elevation_curves
+        )
 
     def weblog(self, plot_dir: str | Path) -> None:
         """Write `index.html`, an index of the plots already in `plot_dir`."""
@@ -665,6 +677,7 @@ class TippingAnalysis:
         self,
         output_dir: str | Path = Path("."),
         *,
+        plot_elevation_curves: bool = False,
         caltable_opacity: bool = True,
         caltable_tcal: bool = True,
     ) -> None:
@@ -673,7 +686,8 @@ class TippingAnalysis:
         Creates ``output_dir`` if missing, then writes the full Dataset
         (``tipopac.nc``), the Stage-B model τ(ν) curve
         (``model_opacity.tsv``), the fitted and model τ at the spw centres
-        (``measured_opacity.tsv``), every diagnostic plot, and the weblog
+        (``measured_opacity.tsv``), every diagnostic plot (elevation curves
+        only with ``plot_elevation_curves``), and the weblog
         ``index.html``. The caltables ``tipopac.opacity`` / ``tipopac.tcal``
         land in the same directory; they are on by default and are skipped
         only when the input the writers re-read has moved.
@@ -685,7 +699,7 @@ class TippingAnalysis:
         _write_dataset_netcdf(self._ds, out_dir / "tipopac.nc")
         _write_tsv(out_dir / "model_opacity.tsv", self._ds, model_opacity_table)
         _write_tsv(out_dir / "measured_opacity.tsv", self._ds, measured_opacity_table)
-        self.plot(out_dir=out_dir)
+        self.plot(out_dir=out_dir, plot_elevation_curves=plot_elevation_curves)
         self.weblog(plot_dir=out_dir)
         if caltable_opacity or caltable_tcal:
             if _caltable_source(self._ds) is None:

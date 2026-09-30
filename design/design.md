@@ -76,6 +76,7 @@ result: Result = tipopac(
     spillover_model=True,                            # in-fit η(ν) ground-pickup term (§6)
     n_workers=None,                                  # pool size for the am grid and Stage A; None = serial
     output_dir=Path("."),                            # dir for all outputs; None = compute-only
+    plot_elevation_curves=False,                     # opt-in per-cell elevation curves (§9.3)
     caltable_opacity=True,                           # CASA TOpac table → output_dir/tipopac.opacity
     caltable_tcal=True,                              # CALDEVICE-style table → output_dir/tipopac.tcal
 )
@@ -956,7 +957,8 @@ on `buildmytasks` or a `casa` process; it does not mean zero
 vega-altair `.html` per plot. Hover tooltips carry
 `(scan, antenna, spw, polarization)` identity; colour encodes status
 (good / flagged / weighted mean), not identity. Per successfully-fit
-`(scan, antenna, spw)`: an elevation curve (Tsys vs. zenith angle,
+`(scan, antenna, spw)`, only with `plot_elevation_curves=True` (off by
+default, for speed and size): an elevation curve (Tsys vs. zenith angle,
 both pols, fitted curve overlaid, labelled with `T0_tip` and
 `c_L/c_R = e^ρ`). Per scan with any successful fit:
 a τ vs frequency log-scatter with optional am τ(ν) overlay from

@@ -294,7 +294,7 @@ def test_result_fields_are_documented() -> None:
 
 
 @pytest.mark.parametrize(
-    "method", ["from_path", "apply_flags", "fit", "build_atm_grids"]
+    "method", ["from_path", "apply_flags", "fit", "build_atm_grids", "write_outputs"]
 )
 def test_staged_methods_share_tipopac_parameter_names(method: str) -> None:
     """The docstrings cross-reference tipopac() rather than restate it."""

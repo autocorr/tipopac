@@ -120,6 +120,7 @@ def test_tipopac_forwards_every_argument_to_its_stage(
         min_airmass_span=0.7,
         n_workers=4,
         output_dir=tmp_path / "out",
+        plot_elevation_curves=True,
         caltable_opacity=True,
         caltable_tcal=True,
     )
@@ -150,6 +151,7 @@ def test_tipopac_forwards_every_argument_to_its_stage(
     }
     assert by_name["write_outputs"] == {
         "output_dir": tmp_path / "out",
+        "plot_elevation_curves": True,
         "caltable_opacity": True,
         "caltable_tcal": True,
     }
@@ -226,6 +228,21 @@ def test_write_outputs_weblog_indexes_the_plots_it_wrote(tmp_path: Path) -> None
     ):
         assert f'"{rel}"' in body
         assert (out / rel).exists()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_write_outputs_elevation_curves_are_opt_in(
+    tmp_path: Path, enabled: bool
+) -> None:
+    TippingAnalysis(_output_ds(), Path("fake.ms")).write_outputs(
+        tmp_path,
+        plot_elevation_curves=enabled,
+        caltable_opacity=False,
+        caltable_tcal=False,
+    )
+    curves = list(tmp_path.glob("group_*/tippingcurve_*.html"))
+    assert bool(curves) is enabled
+    assert ("Elevation curve" in (tmp_path / "index.html").read_text()) is enabled
 
 
 def test_write_outputs_writes_the_netcdf_and_both_tsvs(tmp_path: Path) -> None:

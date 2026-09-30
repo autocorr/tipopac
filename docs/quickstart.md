@@ -74,6 +74,7 @@ pipeline calls under `if __name__ == "__main__":`; notebooks need no guard.
 | `min_airmass_span` | Minimum airmass leverage a cell needs before Stage C reports a Tcal. Default `0.3`. |
 | `n_workers` | Process-pool size for the am grid build and the Stage-A fit. `None` runs both serially. |
 | `output_dir` | Where artifacts are written; `None` for compute-only. |
+| `plot_elevation_curves` | Also write one elevation (tipping) curve per fitted `(scan, antenna, spw)`. Default `False`, for speed and size. |
 | `caltable_opacity` / `caltable_tcal` | CASA caltables. Default `True`, for MS and SDM input alike. |
 
 ## 4. Run the pipeline (staged)
@@ -129,7 +130,8 @@ xdg-open run/index.html      # or just open run/index.html
 ```
 
 It provides a dropdown to switch between plot types, with per-scan,
-per-antenna, and per-SPW selectors for the elevation (tipping) curves.
+per-antenna, and per-SPW selectors for the elevation (tipping) curves
+when `plot_elevation_curves=True`.
 
 ## 6. Inspect results programmatically
 
