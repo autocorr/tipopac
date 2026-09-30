@@ -237,6 +237,9 @@ def build_canonical_dataset(
     glitches are repaired here (`pointing.despike_encoder`) so both readers
     emit the same pointing.
     """
+    _fill_missing_tcal(
+        tcal_ref, ant_names, tip_spws, spw_bands[tip_spws], spw_freq[tip_spws]
+    )
     ds = xr.Dataset(
         data_vars={
             "switched_diff": (
@@ -277,9 +280,6 @@ def build_canonical_dataset(
             "observatory": "VLA",
         },
     )
-    _fill_missing_tcal(
-        tcal_ref, ant_names, tip_spws, spw_bands[tip_spws], spw_freq[tip_spws]
-    )
     return despike_encoder(ds)
 
 
@@ -305,7 +305,8 @@ def _fill_missing_tcal(
                 )
                 continue
             src = donors[np.argmin(np.abs(freqs[donors] - freqs[w]))]
-            tcal_ref[a, w] = tcal_ref[a, src]
+            nan = np.isnan(tcal_ref[a, w])
+            tcal_ref[a, w, nan] = tcal_ref[a, src, nan]
             _log.warning(
                 "No CALDEVICE Tcal for antenna %s spw %d; using spw %d (band %s)",
                 ant_names[a],
