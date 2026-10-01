@@ -509,8 +509,9 @@ falls back to `schema.VLA_CLIMATOLOGICAL_SURFACE_T_K`, logged at WARNING.
 
 **Initialisation.** A per-(antenna, spw, pol) linear `Tsys` vs.
 `airmass` fit gives intercept `a_p` and slope `b_p`. `ρ_init =
-ln(b_R/b_L)` (0 if either slope ≤ 0 or the fit fails), `T0_init =
-a_p·c_p(ρ_init)`, `τ_init = 0.05`. The `independent_tau_solve` global
+ln(b_R/b_L)`, clipped to `±0.9·ln 8` (0 if either slope ≤ 0), `T0_init =
+a_p·c_p(ρ_init)`, `τ_init = 0.05`. A failed linear fit starts at
+`T0_init = 50 K`; a cell with no airmass spread starts at the mean `Tsys`. The `independent_tau_solve` global
 fit starts from the screen's `T0` and `c_p(ρ)`, clipped to the `c`
 bounds.
 
