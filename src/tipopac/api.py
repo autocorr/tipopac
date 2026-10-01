@@ -15,7 +15,6 @@ import xarray as xr
 from tipopac import schema
 from tipopac.atmgrid import (
     DEFAULT_FREQ_STEP_HZ,
-    DEFAULT_N_WORKERS,
     DEFAULT_PWV_STEP_MM,
     PwvGrid,
     grid_freq_span,
@@ -423,7 +422,7 @@ class TippingAnalysis:
         *,
         pwv_step_mm: float = DEFAULT_PWV_STEP_MM,
         freq_step_Hz: float = DEFAULT_FREQ_STEP_HZ,
-        n_workers: int | None = DEFAULT_N_WORKERS,
+        n_workers: int | None = None,
     ) -> None:
         """Build per-scan `PwvGrid` objects.
 

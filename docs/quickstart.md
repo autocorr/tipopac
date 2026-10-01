@@ -89,7 +89,7 @@ from tipopac import TippingAnalysis
 ta = TippingAnalysis.from_path("data/tip_test.ms", bands=["K", "Ka"])
 ta.apply_flags(online=True)
 ta.fetch_atm_profile(source="open-meteo")   # the only network stage
-ta.build_atm_grids()                         # runs `am` once per scan
+ta.build_atm_grids(n_workers=8)              # runs `am` once per scan
 ta.fit(n_workers=8)
 
 ds = ta.dataset

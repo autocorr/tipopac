@@ -65,7 +65,7 @@ from tipopac import TippingAnalysis
 ta = TippingAnalysis.from_path("data/tip_test.ms")
 ta.apply_flags(online=True)
 ta.fetch_atm_profile(source="open-meteo")
-ta.build_atm_grids()
+ta.build_atm_grids(n_workers=8)
 ta.fit(n_workers=8)
 ta.plot(out_dir="run/plots")
 ta.write_caltables(opacity="run/topac.cal", tcal="run/tcal.cal")

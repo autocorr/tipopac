@@ -793,8 +793,8 @@ Precomputes one `PwvGrid` per scan from the attached profile and
 stores them on `TippingAnalysis._grids[scan_id]`. Auto-calls
 `fetch_atm_profile` if `atm_pressure` is not yet on the dataset.
 Writes the `pwv_profile_source(scan,)` data var for provenance.
-`n_workers` sizes the am process pool (default 8); `None` or `≤ 1`
-builds the grids serially, the same convention Stage A uses.
+`n_workers` sizes the am process pool; `None` (default) or `≤ 1`
+builds the grids serially, the same convention and default Stage A uses.
 
 Scans whose am inputs match — identical profile above the surface level
 and surface pressures within 0.2 hPa — share one grid object, so a short

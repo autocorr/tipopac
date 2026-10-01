@@ -36,7 +36,7 @@ def ds_independent_tau_solve(n_workers):
     ta = TippingAnalysis.from_path(MS_PATH)
     ta.apply_flags(online=True)
     ta.fetch_atm_profile(source="afgl")
-    ta.build_atm_grids()
+    ta.build_atm_grids(n_workers=n_workers)
     ta.fit(mode="independent_tau_solve", n_workers=n_workers)
     return ta.dataset
 
@@ -123,7 +123,7 @@ def ds_independent_tau(n_workers):
     ta = TippingAnalysis.from_path(MS_PATH)
     ta.apply_flags(online=True)
     ta.fetch_atm_profile(source="afgl")
-    ta.build_atm_grids()
+    ta.build_atm_grids(n_workers=n_workers)
     ta.fit(n_workers=n_workers)
     return ta.dataset
 
@@ -172,7 +172,7 @@ def test_stage_c_respects_min_airmass_span(n_workers):
     ta = TippingAnalysis.from_path(MS_PATH)
     ta.apply_flags(online=True)
     ta.fetch_atm_profile(source="afgl")
-    ta.build_atm_grids()
+    ta.build_atm_grids(n_workers=n_workers)
     ta.fit(mode="independent_tau", n_workers=n_workers, min_airmass_span=100.0)
 
     assert not np.isfinite(ta.dataset["tcal_fit"].values).any()
