@@ -5,6 +5,8 @@ See ``design/independent_tau_fit.md`` §2 for the architecture.
 
 from __future__ import annotations
 
+import logging
+
 import json
 
 import numpy as np
@@ -17,6 +19,7 @@ from tipopac.anchor import (
     anchor_pwv_grouped,
     attach_stage_b,
     compute_t_mean_grid,
+    pwv_at_bound,
     write_am_curve,
 )
 from tipopac.atmgrid import PwvGrid
@@ -436,6 +439,23 @@ def test_attach_stage_b_writes_all_outputs() -> None:
     assert float(ds.coords["group_time_end"][0]) == 4200.0
     assert ds["am_tau"].shape == (1, grid.freq_Hz.size)
     assert json.loads(ds.attrs["stage_b_tau_floor"]) == _TAU_FLOOR_FRAC
+
+
+def test_pwv_at_bound_marks_one_grid_step_from_either_bound() -> None:
+    pwv = np.array([1.0, 1.5, 1.6, 25.0, 49.4, 49.5, np.nan])
+    np.testing.assert_array_equal(
+        pwv_at_bound(pwv), [True, True, False, False, False, True, False]
+    )
+
+
+def test_attach_stage_b_warns_when_pwv_sits_at_the_floor(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    grid = make_pwv_grid()
+    ds = _stage_b_dataset(grid, [1.0, 1.0])
+    with caplog.at_level(logging.WARNING, logger="tipopac.anchor"):
+        attach_stage_b(ds, {0: grid, 1: grid}, _GROUPED_FREQS, group_duration_s=None)
+    assert any("search range" in rec.getMessage() for rec in caplog.records)
 
 
 def test_attach_stage_b_splits_on_group_duration() -> None:

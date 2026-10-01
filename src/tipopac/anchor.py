@@ -16,29 +16,45 @@ NaN fall back to :func:`tipopac.physics.mean_radiating_T`.
 from __future__ import annotations
 
 import json
+import logging
 
 import numpy as np
 import xarray as xr
 from scipy.optimize import minimize_scalar
 
-from tipopac.atmgrid import PwvGrid
+from tipopac.atmgrid import (
+    DEFAULT_PWV_MAX_MM,
+    DEFAULT_PWV_MIN_MM,
+    DEFAULT_PWV_STEP_MM,
+    PwvGrid,
+)
 from tipopac.timeutils import assign_groups
+
+_log = logging.getLogger(__name__)
 
 __all__ = [
     "anchor_pwv",
     "anchor_pwv_grouped",
     "attach_stage_b",
     "compute_t_mean_grid",
+    "pwv_at_bound",
     "write_am_curve",
 ]
 
 
-# Default PWV search range. The grid axis caps the actual search; these
-# defaults match the grid defaults in atmgrid.py.
-_PWV_MIN_MM: float = 1.0
-_PWV_MAX_MM: float = 50.0
+# Default PWV search range; the grid axis caps the actual search.
+_PWV_MIN_MM: float = DEFAULT_PWV_MIN_MM
+_PWV_MAX_MM: float = DEFAULT_PWV_MAX_MM
 
 _TAU_FLOOR_FRAC: dict[str, float] = {"K": 0.057, "Ka": 0.041, "Q": 0.053}
+
+
+def pwv_at_bound(pwv: np.ndarray) -> np.ndarray:
+    """True where *pwv* lies within one grid step of the default search bounds."""
+    pwv = np.asarray(pwv, dtype=np.float64)
+    return (pwv <= _PWV_MIN_MM + DEFAULT_PWV_STEP_MM) | (
+        pwv >= _PWV_MAX_MM - DEFAULT_PWV_STEP_MM
+    )
 
 
 def _floor_frac(bands: np.ndarray | None, n_spw: int) -> np.ndarray:
@@ -249,6 +265,18 @@ def attach_stage_b(
     )
     ds["pwv"] = (("group", "antenna"), pwv.astype(np.float32))
     ds["pwv_err"] = (("group", "antenna"), pwv_err.astype(np.float32))
+    ant_names = np.asarray(ds["antenna"].values, dtype=str)
+    for k in range(n_group):
+        at_bound = pwv_at_bound(pwv[k])
+        if at_bound.any():
+            _log.warning(
+                "Group %d: PWV is within one grid step of the %.0f–%.0f mm search "
+                "range for %s; the true PWV may lie outside it",
+                k,
+                _PWV_MIN_MM,
+                _PWV_MAX_MM,
+                ", ".join(ant_names[at_bound]),
+            )
     write_am_curve(ds, grids, pwv, groups)
 
 

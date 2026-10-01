@@ -609,6 +609,10 @@ range and each contributing grid's `pwv_mm` axis.
 The floor treats the instrument term as independent per spw; its share
 common to a receiver tip is not modelled, so σ_PWV is still an underestimate.
 
+A PWV within one grid step of the search bounds (`anchor.pwv_at_bound`)
+logs a WARNING per group, and both summaries note the antenna count: the
+true PWV may lie outside the range, and σ_PWV there means little.
+
 `∂τ_grid/∂PWV` is the analytical slope of the bilinear interpolant
 (`PwvGrid.dtau_dpwv`). No Hessian inversion, no SVD.
 

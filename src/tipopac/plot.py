@@ -31,6 +31,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+from tipopac.anchor import pwv_at_bound
 from tipopac.physics import predicted_tsys
 from tipopac.schema import (
     SchemaError,
@@ -100,6 +101,12 @@ def _save_one(build: Callable[[], Plot | _HtmlPage], path: Path) -> None:
         build().save(path)
     except Exception:
         _log.exception("plot failed, skipping: %s", path.name)
+
+
+def _pwv_bound_note(pwv: np.ndarray) -> str:
+    """`` (N at search bound)`` when any antenna's PWV sits at a search bound."""
+    n = int(pwv_at_bound(pwv).sum())
+    return f" ({n} at search bound)" if n else ""
 
 
 def _scan_title(scans: list[int]) -> str:
@@ -1210,9 +1217,10 @@ class Summary(_HtmlPage):
             if "pwv_err" in self.ds.data_vars
             else np.nan
         )
+        note = _pwv_bound_note(self.ds["pwv"].values)
         if not np.isfinite(err):
-            return f"{pwv:.2f} mm"
-        return f"{pwv:.2f} ± {err:.2f} mm"
+            return f"{pwv:.2f} mm{note}"
+        return f"{pwv:.2f} ± {err:.2f} mm{note}"
 
     def _render(self) -> str:
         meta_rows = (
@@ -1533,7 +1541,9 @@ class RunSummary(Summary):
             if "pwv_err" in self.ds.data_vars
             else np.nan
         )
-        return f"{pwv:.2f}" if not np.isfinite(err) else f"{pwv:.2f} ± {err:.2f}"
+        note = _pwv_bound_note(self.ds["pwv"].isel(group=group).values)
+        text = f"{pwv:.2f}" if not np.isfinite(err) else f"{pwv:.2f} ± {err:.2f}"
+        return text + note
 
 
 class _OpacityTablePage(_HtmlPage):

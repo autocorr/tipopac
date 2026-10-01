@@ -1024,6 +1024,11 @@ def test_summary_reports_fitted_pwv_without_error_var() -> None:
     assert "<dt>Fitted PWV</dt><dd>3.21 mm</dd>" in body
 
 
+def test_summary_notes_pwv_at_the_search_bound() -> None:
+    body = _summary_html(pwv=[1.0, 3.21], pwv_err=[0.12, 0.12])
+    assert "(1 at search bound)</dd>" in body
+
+
 def test_summary_fitted_pwv_missing() -> None:
     assert "<dt>Fitted PWV</dt><dd>—</dd>" in _summary_html()
 
