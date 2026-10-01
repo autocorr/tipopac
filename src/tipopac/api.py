@@ -276,8 +276,10 @@ def tipopac(
         is compute-only mode — return the [`Result`][tipopac.Result] without writing
         anything. When set, every run produces ``tipopac.nc`` (full
         Dataset), ``model_opacity.tsv`` (Stage-B τ(ν) at the
-        representative PWV), the interactive ``.html`` plots, and the
-        ``index.html`` weblog.
+        representative PWV), ``measured_opacity.tsv`` (fitted and model τ
+        at the spw centres), the interactive ``.html`` plots, the
+        ``index.html`` weblog, and the caltables ``tipopac.opacity`` and
+        ``tipopac.tcal`` unless turned off below.
     plot_elevation_curves:
         Also write one elevation-curve plot per successfully fit
         ``(scan, antenna, spw)``. Default ``False``: the curves are slow to

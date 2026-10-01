@@ -36,8 +36,8 @@ __all__ = ["PwvGrid", "build_pwv_grid", "grid_freq_span"]
 
 _log = logging.getLogger(__name__)
 
-# Default grid parameters — advisor flagged 0.05 mm as overkill; 0.5 mm gives
-# linear interpolation accuracy ≲ 0.01 mm on a smooth function.
+# Default grid parameters — a 0.5 mm step gives linear interpolation
+# accuracy ≲ 0.01 mm on a smooth function.
 DEFAULT_PWV_MIN_MM: float = 1.0
 DEFAULT_PWV_MAX_MM: float = 50.0
 DEFAULT_PWV_STEP_MM: float = 0.5
