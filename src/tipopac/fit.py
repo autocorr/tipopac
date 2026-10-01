@@ -312,7 +312,7 @@ def _compute_twmt_grid(
     `t_mean[scan, spw]` when finite, else fall back to
     `k2nt(256.9 + 0.445·<T_surf>°C, ν)`.
     """
-    # Ulvestad fallback per (scan, spw); NaN t_surf propagates to NaN.
+    # Ulvestad fallback per (scan, spw).
     surf_T = np.asarray(mean_radiating_T(t_surf))[:, None]  # (scan, 1)
     with np.errstate(divide="ignore", invalid="ignore"):
         ulvestad = np.asarray(k2nt(surf_T, freq_vals[None, :]))  # (scan, spw)
@@ -551,12 +551,10 @@ def _screen_antenna(
 
     if Twmt_override is not None and np.isfinite(Twmt_override):
         Twmt = float(Twmt_override)
-    elif np.isfinite(T_surf):
+    else:
         # Ulvestad fallback: surface-T proxy when no grid T_mean is available
         # for this cell.
         Twmt = float(k2nt(mean_radiating_T(T_surf), freq_Hz))
-    else:
-        return {"reason": "fit_failed"}
     # CMB radiation temperature at this spw; attenuated by the atmosphere
     # in the model, so it is not absorbed by the free T0.
     Tcmb = float(k2nt(T_CMB, freq_Hz))

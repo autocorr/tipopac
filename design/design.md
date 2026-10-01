@@ -543,8 +543,7 @@ the entry on `ρ` as `rho_err`.
 - `too_few_samples` — fewer than 3 unflagged time samples after
   rejection.
 - `high_chi2` — reduced χ² > 5 after iterative rejection.
-- `fit_failed` — `least_squares` raised or refused to converge, or the
-  cell had no usable `Twmt`.
+- `fit_failed` — `least_squares` raised or refused to converge.
 
 The legacy v2.6 cascade (`_STD_RESI`, freq-dependent `_stdtsys` bins,
 `_DZ_MIN`, `_MZ_MIN`, mean-Tsys upper-limit, 3-pass bound escalation)

@@ -470,12 +470,6 @@ def _build_dataset(
             flag=flag,
         )
 
-    # pad positions must stay flagged regardless of data presence
-    for i in range(n_scan):
-        n_t = len(scan_times[i])
-        if n_t < n_time:
-            flag[i, :, :, :, n_t:] = schema.FlagBit.NO_DATA
-
     return build_canonical_dataset(
         path=path,
         source_format="ms",
