@@ -414,9 +414,10 @@ def _build_dataset(
         sc_spw_set = set(scan_spws[sc])
 
         # --- weather (interpolated to SYSPOWER timestamps) ---
-        weather_T[i, :n_t] = np.interp(ts, wx_t, wx_T).astype(np.float32)
-        weather_P[i, :n_t] = np.interp(ts, wx_t, wx_P).astype(np.float32)
-        weather_RH[i, :n_t] = np.interp(ts, wx_t, wx_RH).astype(np.float32)
+        if len(wx_t) > 0:
+            weather_T[i, :n_t] = np.interp(ts, wx_t, wx_T).astype(np.float32)
+            weather_P[i, :n_t] = np.interp(ts, wx_t, wx_P).astype(np.float32)
+            weather_RH[i, :n_t] = np.interp(ts, wx_t, wx_RH).astype(np.float32)
 
         # --- zenith angle, azimuth (nearest POINTING sample per antenna) ---
         for a in range(n_ant):
