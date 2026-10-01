@@ -101,8 +101,10 @@ class SDMReader:
 
         sdm = sdmpy.SDM(str(Path(path)), use_xsd=False)
         sp_data = _fast_or_sdmpy(sdm["SysPower"], _fastbin.unpack_syspower)
-        _, _, spw_bands, _ = _read_spectral_window(sdm)
-        scan_ids, scan_spws, scan_t_start, _ = _read_scan_meta(sdm, sp_data)
+        _, _, spw_bands, spw_id_to_idx = _read_spectral_window(sdm)
+        scan_ids, scan_spws, scan_t_start, _ = _read_scan_meta(
+            sdm, sp_data, spw_id_to_idx
+        )
 
         out: list[SkydipScanInfo] = []
         for sc in scan_ids:
@@ -129,7 +131,9 @@ class SDMReader:
 
         ant_names, ant_positions, dish_diameter, ant_id_to_idx = _read_antenna(sdm)
         spw_freq, spw_bw, spw_bands, spw_id_to_idx = _read_spectral_window(sdm)
-        scan_ids, scan_spws, scan_t_start, scan_t_end = _read_scan_meta(sdm, sp_data)
+        scan_ids, scan_spws, scan_t_start, scan_t_end = _read_scan_meta(
+            sdm, sp_data, spw_id_to_idx
+        )
 
         scan_ids, scan_spws, scan_t_start, scan_t_end, tip_spws = _apply_selection(
             scan_ids,
@@ -248,11 +252,12 @@ def _read_spectral_window(
 def _read_scan_meta(
     sdm: Any,
     sp_data: np.ndarray,
+    spw_id_to_idx: dict[str, int],
 ) -> tuple[list[int], dict[int, list[int]], dict[int, float], dict[int, float]]:
     """Return (scan_ids, scan_spws, scan_t_start, scan_t_end) for DO_SKYDIP scans.
 
-    Times are MJD-seconds.  Per-scan SPW lists are integer indices derived
-    from the SysPower binary table contents for that scan's time window.
+    Times are MJD-seconds.  Per-scan SPW lists are SpectralWindow row indices,
+    via *spw_id_to_idx*, of the SysPower rows in that scan's time window.
     """
     scan_rows = list(sdm["Scan"])  # type: ignore[index]
 
@@ -270,7 +275,9 @@ def _read_scan_meta(
 
         mask = (sp_data["timeMid"] >= t0_ns) & (sp_data["timeMid"] <= t1_ns)
         spw_ids_in_scan = np.unique(sp_data["spectralWindowId"][mask])
-        spw_ints = sorted(int(s.split("_")[1]) for s in spw_ids_in_scan)
+        spw_ints = sorted(
+            spw_id_to_idx[str(s)] for s in spw_ids_in_scan if str(s) in spw_id_to_idx
+        )
 
         if not spw_ints:
             continue
