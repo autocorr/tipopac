@@ -54,7 +54,9 @@ __all__ = [
     "Plot",
     "PlotData",
     "ResidualRmsHeatmap",
+    "RunSummary",
     "Summary",
+    "T0VsFrequency",
     "TauVsFrequency",
     "TcalVsFrequency",
 ]
