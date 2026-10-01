@@ -57,12 +57,16 @@ def pwv_at_bound(pwv: np.ndarray) -> np.ndarray:
     )
 
 
-def _floor_frac(bands: np.ndarray | None, n_spw: int) -> np.ndarray:
-    """Per-spw fractional τ floor; zero when *bands* is None."""
-    if bands is None:
-        return np.zeros(n_spw)
+def _tau_floor(
+    bands: np.ndarray | None, grid: PwvGrid, freqs: np.ndarray
+) -> np.ndarray:
+    """Per-spw τ floor; zero without *bands* or a finite ``pwv_unscaled_mm``."""
+    pwv0 = float(grid.pwv_unscaled_mm)
+    if bands is None or not np.isfinite(pwv0):
+        return np.zeros(freqs.size)
     fallback = max(_TAU_FLOOR_FRAC.values())
-    return np.array([_TAU_FLOOR_FRAC.get(str(b), fallback) for b in bands])
+    frac = np.array([_TAU_FLOOR_FRAC.get(str(b), fallback) for b in bands])
+    return frac * grid.lookup(pwv0, freqs)[0]
 
 
 def anchor_pwv(
@@ -93,7 +97,8 @@ def anchor_pwv(
     bands:
         Receiver band per spw. When given, each cell's σ_τ is widened in
         quadrature by ``f_band·τ_grid(pwv_unscaled_mm, ν)``, a floor that
-        does not depend on the measured τ. ``None`` applies no floor.
+        does not depend on the measured τ. ``None``, or a grid without a
+        finite ``pwv_unscaled_mm``, applies no floor.
 
     Returns
     -------
@@ -122,11 +127,7 @@ def anchor_pwv(
     # Restrict to scans we actually have a grid for, in positional order.
     scans_with_grid = [i for i in range(n_scan) if i in grids]
     freqs = freqs_Hz.astype(np.float64)
-    floor = {
-        i: _floor_frac(bands, n_spw)
-        * grids[i].lookup(float(grids[i].pwv_unscaled_mm), freqs)[0]
-        for i in scans_with_grid
-    }
+    floor = {i: _tau_floor(bands, grids[i], freqs) for i in scans_with_grid}
 
     pwv_ant = np.full(n_ant, np.nan, dtype=np.float64)
     pwv_err_ant = np.full(n_ant, np.nan, dtype=np.float64)

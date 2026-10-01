@@ -467,3 +467,21 @@ def test_attach_stage_b_splits_on_group_duration() -> None:
     np.testing.assert_array_equal(ds.coords["scan_group"].values, [0, 1])
     assert ds["pwv"].shape == (2, 1)
     np.testing.assert_allclose(ds["pwv"].values[:, 0], [4.0, 8.0], atol=0.05)
+
+
+@pytest.mark.parametrize("bands", [None, np.array(["K", "K"])])
+def test_anchor_pwv_without_profile_pwv_applies_no_floor(
+    bands: np.ndarray | None,
+) -> None:
+    """A grid that never set pwv_unscaled_mm must fit as if unfloored."""
+    grid = make_pwv_grid()
+    bare = PwvGrid(
+        pwv_mm=grid.pwv_mm, freq_Hz=grid.freq_Hz, tau_z=grid.tau_z, tb_z=grid.tb_z
+    )
+    freqs = np.array([20e9, 22e9])
+    tau = grid.lookup(6.0, freqs)[0][None, None, :]
+    err = np.full_like(tau, 0.002)
+    expected = anchor_pwv(tau, err, {0: grid}, freqs)
+    got = anchor_pwv(tau, err, {0: bare}, freqs, bands=bands)
+    np.testing.assert_allclose(got, expected)
+    assert np.isfinite(got[1]).all()
