@@ -92,6 +92,24 @@ def test_syspower_corrupt_string_length_raises() -> None:
         )
 
 
+def test_syspower_single_receptor_array_raises() -> None:
+    """A one-element optional array is a layout error, not a misread row."""
+    from tipopac.readers import _fastbin
+
+    row = _syspower_row()
+    head = row[: row.index(b"\x01" + struct.pack(">i", 2))]
+    single = b"\x01" + struct.pack(">i", 1) + struct.pack(">f", 1.0)
+    rest = b"".join(
+        b"\x01" + struct.pack(">i", 2) + struct.pack(">2f", v, v) for v in (2.0, 3.0)
+    )
+    payload = (head + single + rest) * 2
+
+    with pytest.raises(_fastbin.FastBinLayoutError, match="dim 1 != 2"):
+        _fastbin.unpack_syspower(
+            _FakeBinTable("SysPower", _fastbin._SYSPOWER_COLUMNS, payload)
+        )
+
+
 def test_layout_guard_rejects_drifted_columns() -> None:
     """A table whose column layout differs raises FastBinLayoutError."""
     from tipopac.readers import _fastbin

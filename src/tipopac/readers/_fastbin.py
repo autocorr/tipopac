@@ -111,6 +111,15 @@ def _truncated(name: str, row: int, p: int, end: int) -> FastBinLayoutError:
     )
 
 
+def _check_f4x2_dim(buf: Any, p: int) -> None:
+    """Raise unless the optional SysPower array at *p* has an inline dim of 2."""
+    dim = _I4.unpack_from(buf, p + 1)[0]
+    if dim != 2:
+        raise FastBinLayoutError(
+            f"SysPower array dim {dim} != 2; single-receptor or non-VLA data?"
+        )
+
+
 def _check_count(name: str, n_count: int, n_fill: int) -> None:
     """Both walks must agree; a short fill pass would leave arrays uninitialised."""
     if n_fill != n_count:
@@ -213,6 +222,7 @@ def _walk_syspower(buf: bytes, p: int, end: int, cols: _SysPowerCols | None) -> 
             # each = 1 presence byte, then [int32 dim + 2 floats] if present.
             d = None
             if buf[p]:
+                _check_f4x2_dim(buf, p)
                 p += 1 + 4
                 if fill:
                     d = _F4x2.unpack_from(buf, p)
@@ -221,6 +231,7 @@ def _walk_syspower(buf: bytes, p: int, end: int, cols: _SysPowerCols | None) -> 
                 p += 1
             sm = None
             if buf[p]:
+                _check_f4x2_dim(buf, p)
                 p += 1 + 4
                 if fill:
                     sm = _F4x2.unpack_from(buf, p)
@@ -228,6 +239,7 @@ def _walk_syspower(buf: bytes, p: int, end: int, cols: _SysPowerCols | None) -> 
             else:
                 p += 1
             if buf[p]:  # requantizerGain (skip)
+                _check_f4x2_dim(buf, p)
                 p += 1 + 4 + 8
             else:
                 p += 1
