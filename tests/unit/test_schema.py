@@ -365,9 +365,10 @@ def test_surface_T_mean_all_nan_scan_falls_back_without_warning() -> None:
 def test_surface_T_mean_logs_the_fallback(caplog: pytest.LogCaptureFixture) -> None:
     ds = make_minimal_ds()
     ds["weather_T"].values[1, :] = np.nan
-    with caplog.at_level(logging.WARNING, logger="tipopac.schema"):
+    with caplog.at_level(logging.DEBUG, logger="tipopac.schema"):
         surface_T_mean(ds)
     assert "no station weather on 1 of 2 scans" in caplog.text
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
 # ---------------------------------------------------------------------------

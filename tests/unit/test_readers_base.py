@@ -13,6 +13,7 @@ from tipopac.readers.base import (
     _flag_missing_pointing,
     _nearest_idx,
     _sample_pointing,
+    _warn_missing_weather,
 )
 
 
@@ -178,3 +179,15 @@ def test_flag_missing_pointing_ors_no_data_and_warns(
     assert (flag[..., 2] == no_data).all()
     msgs = [rec.getMessage() for rec in caplog.records]
     assert msgs == ["No POINTING near 1 samples of antenna ea01; flagged as no data"]
+
+
+def test_warn_missing_weather_names_the_scans_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    weather_T = np.array([[280.0, np.nan], [np.nan, np.nan], [np.nan, np.nan]])
+    with caplog.at_level(logging.WARNING, logger="tipopac.readers.base"):
+        _warn_missing_weather(weather_T, [3, 5, 7])
+    assert [r.getMessage()[:31] for r in caplog.records] == [
+        "No station weather on scans 5, "
+    ]
+    assert "5, 7;" in caplog.text

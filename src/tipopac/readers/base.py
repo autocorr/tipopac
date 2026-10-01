@@ -261,6 +261,7 @@ def build_canonical_dataset(
         tcal_ref, ant_names, tip_spws, spw_bands[tip_spws], spw_freq[tip_spws]
     )
     _flag_missing_pointing(flag, zenith_angle, azimuth, time_utc, ant_names)
+    _warn_missing_weather(weather_T, scan_ids)
     ds = xr.Dataset(
         data_vars={
             "switched_diff": (
@@ -302,6 +303,17 @@ def build_canonical_dataset(
         },
     )
     return despike_encoder(ds)
+
+
+def _warn_missing_weather(weather_T: np.ndarray, scan_ids: list[int]) -> None:
+    """Warn once for scans with no station temperature; T_surf falls back for them."""
+    missing = ~np.isfinite(weather_T).any(axis=1)
+    if missing.any():
+        _log.warning(
+            "No station weather on scans %s; T_surf falls back to %.1f K",
+            ", ".join(str(s) for s in np.asarray(scan_ids)[missing]),
+            schema.VLA_CLIMATOLOGICAL_SURFACE_T_K,
+        )
 
 
 def _flag_missing_pointing(

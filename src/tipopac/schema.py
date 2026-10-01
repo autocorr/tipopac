@@ -275,7 +275,7 @@ def surface_T_mean(ds: xr.Dataset) -> xr.DataArray:
     mean = ds["weather_T"].mean(dim="time")
     missing = ~np.isfinite(mean)
     if bool(missing.any()):
-        _log.warning(
+        _log.debug(
             "no station weather on %d of %d scans; T_surf falls back to %.1f K",
             int(missing.sum()),
             mean.sizes["scan"],
