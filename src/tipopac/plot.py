@@ -1206,7 +1206,7 @@ class Summary(_HtmlPage):
         return dt.strftime("%Y-%m-%d %H:%M:%S UTC")
 
     def _fitted_pwv(self) -> str:
-        """Fitted PWV ± error, ``—`` when the Stage-B anchor didn't run."""
+        """Median PWV ± median σ over antennas, ``—`` when Stage B didn't run."""
         if "pwv" not in self.ds.data_vars:
             return self._MISSING
         pwv = float(self.ds["pwv"].median(skipna=True))
@@ -1231,7 +1231,7 @@ class Summary(_HtmlPage):
             ("Atmospheric profile", self._attr("atm_profile_source")),
             ("Selected bands", self._attr("selected_bands")),
             ("Time group", self._group_row_label()),
-            ("Fitted PWV", self._fitted_pwv()),
+            ("Fitted PWV (median ± typical σ)", self._fitted_pwv()),
             ("τ scatter vs model (K/Ka/Q)", self._tau_scatter()),
         )
         meta_html = "\n".join(
@@ -1493,7 +1493,7 @@ class RunSummary(Summary):
             "Scans",
             "UTC start",
             "UTC end",
-            "Fitted PWV [mm]",
+            "Fitted PWV [mm] (median ± typical σ)",
             "τ scatter RMS",
             "Cloud",
         ]

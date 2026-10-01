@@ -1016,12 +1016,12 @@ def _summary_html(**pwv: object) -> str:
 
 def test_summary_reports_fitted_pwv_with_error() -> None:
     body = _summary_html(pwv=[3.21, 3.21], pwv_err=[0.12, 0.12])
-    assert "<dt>Fitted PWV</dt><dd>3.21 ± 0.12 mm</dd>" in body
+    assert "<dt>Fitted PWV (median ± typical σ)</dt><dd>3.21 ± 0.12 mm</dd>" in body
 
 
 def test_summary_reports_fitted_pwv_without_error_var() -> None:
     body = _summary_html(pwv=[3.21, 3.21])
-    assert "<dt>Fitted PWV</dt><dd>3.21 mm</dd>" in body
+    assert "<dt>Fitted PWV (median ± typical σ)</dt><dd>3.21 mm</dd>" in body
 
 
 def test_summary_notes_pwv_at_the_search_bound() -> None:
@@ -1030,7 +1030,7 @@ def test_summary_notes_pwv_at_the_search_bound() -> None:
 
 
 def test_summary_fitted_pwv_missing() -> None:
-    assert "<dt>Fitted PWV</dt><dd>—</dd>" in _summary_html()
+    assert "<dt>Fitted PWV (median ± typical σ)</dt><dd>—</dd>" in _summary_html()
 
 
 def test_summary_row_labels_hrrr_pwv_on_open_meteo() -> None:
