@@ -424,7 +424,9 @@ def test_sdm_ms_parity_online_flag_commands() -> None:
     nanoseconds, so times are matched to 1 ms — far below the ~1 s sample
     cadence.
     """
-    from casatools import table as _table
+    from tipopac._casa import import_casatools
+
+    _table = import_casatools().table
 
     import sdmpy
 

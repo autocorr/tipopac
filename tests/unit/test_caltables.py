@@ -11,6 +11,7 @@ import xarray as xr
 from pathlib import Path
 
 from tipopac import caltable_meta, caltables
+from tipopac._casa import import_casatools
 from tipopac._caltable_schema import table_desc
 from tipopac.caltables import (
     _build_opacity_rows,
@@ -394,7 +395,7 @@ def test_check_spw_ids_rejects_a_non_sequential_table() -> None:
 @pytest.mark.slow
 def test_write_opacity_roundtrip(tmp_path: Path, ds_ms, n_workers) -> None:
     """Write a real TOpac table and read it back via casatools.table."""
-    import casatools
+    casatools = import_casatools()
 
     ds = ds_ms
     fit_dataset(ds, "tau_per_antenna", n_workers=n_workers)
@@ -423,7 +424,7 @@ def test_write_opacity_roundtrip(tmp_path: Path, ds_ms, n_workers) -> None:
 @pytest.mark.slow
 def test_write_tcal_roundtrip(tmp_path: Path, ds_ms, n_workers) -> None:
     """Write a real CALDEVICE Tcal table and read it back via casatools.table."""
-    import casatools
+    casatools = import_casatools()
 
     ds = ds_ms
     fit_dataset(ds, "tau_per_antenna", n_workers=n_workers)
@@ -454,7 +455,7 @@ def test_synthesized_opacity_matches_the_calibrater_table(
     `calanalysis` opens a table whose `SPECTRAL_WINDOW_ID` values overflow its
     own subtable, so it cannot serve as the acceptance check; this diff can.
     """
-    import casatools
+    casatools = import_casatools()
 
     ds = ds_ms
     fit_dataset(ds, "tau_per_antenna", n_workers=n_workers)
@@ -511,7 +512,7 @@ def test_synthesized_opacity_matches_the_calibrater_table(
 @pytest.mark.needs_sdm
 def test_sdm_run_writes_both_caltables(tmp_path: Path, ds_sdm, n_workers) -> None:
     """The point of the synthesized schema: an SDM run with no MS in sight."""
-    import casatools
+    casatools = import_casatools()
 
     ds = ds_sdm
     fit_dataset(ds, "tau_per_antenna", n_workers=n_workers)
