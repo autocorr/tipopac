@@ -200,15 +200,30 @@ For antenna $a$ within a group it minimizes
 
 $$
 \chi^2(\mathrm{PWV}; a) = \sum_{\mathrm{scan}\,\in\,g}\ \sum_{\mathrm{spw}}
-\left(\frac{\tau_z(\mathrm{scan}, a, \mathrm{spw}) - \tau_\mathrm{grid}(\mathrm{PWV}, \nu_\mathrm{spw})}{\sigma_\tau(\mathrm{scan}, a, \mathrm{spw})}\right)^2
+\left(\frac{\tau_z(\mathrm{scan}, a, \mathrm{spw}) - \tau_\mathrm{grid}(\mathrm{PWV}, \nu_\mathrm{spw})}{\sigma_\mathrm{eff}(\mathrm{scan}, a, \mathrm{spw})}\right)^2
 $$
 
-with `scipy.optimize.minimize_scalar(method="bounded")`. The uncertainty is
+with
+
+$$
+\sigma_\mathrm{eff}^2 = \sigma_\tau^2 + \left(f_\mathrm{band}\,\tau_\mathrm{grid}(\mathrm{PWV}_0, \nu_\mathrm{spw})\right)^2.
+$$
+
+The second term is a floor for the per-spw instrument scale (Tcal and
+gain errors that Stage A reads as opacity). $f_\mathrm{band}$ is 5.7 % at
+K, 4.1 % at Ka and 5.3 % at Q; other bands take the largest value.
+$\mathrm{PWV}_0$ is the PWV of the unscaled atmospheric profile, so the
+floor depends on neither the measured $\tau$ nor the trial PWV. Without
+it, a cell with a low Tcal has both a higher $\tau$ and a larger
+$\sigma_\tau$, and inverse-variance weighting pulls PWV low.
+
+The minimizer is `scipy.optimize.minimize_scalar(method="bounded")`. The
+uncertainty is
 the Cramér–Rao bound at the fitted PWV,
 
 $$
 \sigma_\mathrm{PWV}^2 = \left[\sum_{\mathrm{scan}\,\in\,g}\ \sum_{\mathrm{spw}}
-\frac{(\partial\tau_\mathrm{grid}/\partial\mathrm{PWV})^2}{\sigma_\tau^2}\right]^{-1},
+\frac{(\partial\tau_\mathrm{grid}/\partial\mathrm{PWV})^2}{\sigma_\mathrm{eff}^2}\right]^{-1},
 $$
 
 where $\partial\tau_\mathrm{grid}/\partial\mathrm{PWV}$ is the analytical
