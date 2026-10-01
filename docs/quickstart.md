@@ -149,6 +149,7 @@ ds["tau_err"]                # its 1-sigma uncertainty
 ds["pwv"], ds["pwv_err"]     # precipitable water vapor (group, antenna) [mm]
 ds["tcal_fit"]               # fitted Tcal; NaN where not measured
 ds["sigma_tcal"]             # its 1-sigma uncertainty (Stage C)
+ds["T0"], ds["sigma_T0"]     # Stage-C receiver temperature and its 1-sigma [K]
 ds["fit_reason"]             # per-cell QA label (ok, poorly_identified, ...)
 ```
 

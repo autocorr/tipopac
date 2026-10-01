@@ -8,7 +8,8 @@ With τ pinned to the Stage-B anchor ``τ_am`` the Stage-A model is linear in
 
 so a σ-weighted regression of the measured Tsys on the model brightness gives
 ``c = 1/B`` exactly in τ — no optimizer, no am call — with ``σ_c = σ_B/B²`` from
-the same 2×2 normal equations. The intercept is kept as ``T0 = A/B``. ``spill`` stays inside the numerator, matching
+the same 2×2 normal equations. The intercept is kept as ``T0 = A/B``.
+``spill`` stays inside the numerator, matching
 :func:`tipopac.fit._residuals_tcal` (ground pickup precedes the Tcal gain).
 
 Runs only under ``independent_tau``: the anchor is fit to Stage-A ``tau_zenith``,

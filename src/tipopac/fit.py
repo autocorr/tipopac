@@ -55,7 +55,9 @@ def fit_dataset(
 
     Adds: ``Tsys``, ``sigma_Tsys``, ``tau_zenith``, ``tau_err``, ``T0``,
     ``T0_tip``, ``rho``, ``rho_err``, ``tcal_fit``, ``fit_success``,
-    ``fit_reason``.
+    ``fit_reason``. Under ``tau_per_antenna``, ``T0`` stays all-NaN and
+    ``tcal_fit`` equals ``tcal_ref`` until Stage C (:func:`tipopac.tcal.solve_tcal`)
+    fills them.
 
     Parameters
     ----------
@@ -568,9 +570,8 @@ def _screen_antenna(
         spill_v = np.zeros_like(z_v)
 
     # T0 init from Tsys-vs-airmass linear intercept (replaces v2.6 hard-coded
-    # T0=50). Per-mode tau init upgrade lands in Task #4. Subtract spill so the
-    # intercept is not spillover-inflated (init only; the residual term carries
-    # the correctness).
+    # T0=50). Subtract spill so the intercept is not spillover-inflated (init
+    # only; the residual term carries the correctness).
     airmass = 1.0 / np.cos(np.deg2rad(z_v))
     rho_init = 0.0
     if float(np.ptp(airmass)) < 1e-6:
@@ -590,7 +591,7 @@ def _screen_antenna(
             T0_L_init = float(np.clip(pL[1] * np.exp(0.5 * rho_init), 0.0, _TR_UPPER))
         except (np.linalg.LinAlgError, ValueError):
             T0_R_init, T0_L_init = 50.0, 50.0
-    tau_init = 0.05  # provisional; replaced by am-derived value in Task #4
+    tau_init = 0.05
 
     p0 = [
         T0_R_init,

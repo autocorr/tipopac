@@ -92,7 +92,7 @@ def spillover_tsys(
     """Forward-model spillover term ``η(ν)·k2nt(T_surf,ν)·(1/cos z)`` [noise K].
 
     Added to the Stage-A model before forming residuals; ground pickup precedes
-    the Tcal gain, so in ``tcal_solve`` mode it sits inside ``(T0 + pred)/c``.
+    the Tcal gain, so in both modes it sits inside ``(T0 + pred)/c``.
     Inputs may be ndarrays (fit) or ``DataArray``s (reconstruction), broadcast
     positionally or by dim name respectively.
     """

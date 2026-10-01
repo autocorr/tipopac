@@ -1744,12 +1744,14 @@ class PlotData:
     def _save_group(self, out_dir: Path, plot_elev: bool) -> None:
         """Write one group's plot set — the pre-grouping ``save_all`` body.
 
-        - ``tippingcurve_spw_{spw}_{ant}_scan_{scan}`` per successful cell.
+        - ``tippingcurve_spw_{spw}_{ant}_scan_{scan}`` per successful cell,
+          only with *plot_elev*.
         - ``tau_vs_frequency`` over the group's scans.
         - ``tcal_ref_vs_frequency`` over the group's scans.
         - ``tcal_fit_vs_frequency`` and ``c_vs_frequency`` additionally when a
           Tcal scale was fitted — Stage C (``sigma_tcal`` present) or the
           legacy ``independent_tau_solve`` joint fit.
+        - ``t0_vs_frequency`` when Stage C ran (``sigma_T0`` present).
         """
         out = Path(out_dir)
         out.mkdir(parents=True, exist_ok=True)

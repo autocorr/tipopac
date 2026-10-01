@@ -70,9 +70,10 @@ def predicted_tsys(
     ``c_R = e^{−ρ/2}``, ``c_L = e^{+ρ/2}`` from ``rho``: the Stage-C
     ``tcal_fit`` comes from a different fit (τ pinned to the anchor) and does
     not describe this model. Under ``independent_tau_solve`` the joint fit's
-    scale ``c = tcal_fit / tcal_ref`` applies. With ``z_deg=None`` the per-sample ``ds["zenith_angle"]`` is used and the
-    result has shape ``(scan, antenna, spw, polarization, time)``; pass a
-    1-D DataArray (e.g. ``dims=("z",)``) for a dense-grid overlay.
+    scale ``c = tcal_fit / tcal_ref`` applies. With ``z_deg=None`` the
+    per-sample ``ds["zenith_angle"]`` is used and the result has shape
+    ``(scan, antenna, spw, polarization, time)``; pass a 1-D DataArray
+    (e.g. ``dims=("z",)``) for a dense-grid overlay.
 
     When the fit ran with the spillover forward model
     (``ds.attrs["spillover_model"]`` set), ``tau_zenith`` is already
