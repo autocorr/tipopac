@@ -298,7 +298,6 @@ def _apply_online_flags_ms(ds: xr.Dataset, source_path: str) -> None:
         tb.open(str(flag_cmd_path))
         if tb.nrows() == 0:
             _log.warning("FLAG_CMD subtable is empty — no online flags applied")
-            tb.close()
             return
         exclude_tql = " and ".join(f"REASON!='{r}'" for r in sorted(_REASON_EXCLUDE))
         sub = tb.query(exclude_tql)
