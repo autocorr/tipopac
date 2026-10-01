@@ -450,12 +450,12 @@ def _build_dataset(
             dt = np.diff(ts)
             exposure_time[i, :n_t] = float(np.median(dt))
 
-        ant_idx = sp_ant.astype(np.intp)
+        ant_idx = _map_ids(sp_ant, lambda a: int(a) if 0 <= int(a) < n_ant else -1)
         spw_idx = _map_ids(sp_spw, lambda s: spw_to_idx.get(int(s), -1))
         in_scan = np.zeros(n_spw, dtype=bool)
         for s in sc_spw_set & spw_to_idx.keys():
             in_scan[spw_to_idx[s]] = True
-        keep = (spw_idx >= 0) & (slot_idx >= 0) & in_scan[spw_idx]
+        keep = (ant_idx >= 0) & (spw_idx >= 0) & (slot_idx >= 0) & in_scan[spw_idx]
         ant_idx, spw_idx, slot_idx = ant_idx[keep], spw_idx[keep], slot_idx[keep]
 
         _scatter_syspower(
