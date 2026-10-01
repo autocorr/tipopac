@@ -442,6 +442,47 @@ def test_apply_user_file_comment_and_blank_lines(tmp_path: Path) -> None:
     assert not ds["flag"].values.any()
 
 
+@pytest.mark.parametrize(
+    ("spw", "flagged"),
+    [
+        ("7,15", [False, True, True]),
+        ("0~7", [True, True, False]),
+        ("7,99", [False, True, False]),
+    ],
+)
+def test_apply_interval_accepts_casa_spw_lists(spw: str, flagged: list[bool]) -> None:
+    ds = _make_flag_ds()
+    assert _apply_interval(ds, "*", spw, t_start=-5.0, t_end=100.0) is None
+    np.testing.assert_array_equal(_flag_vals(ds)[0, 0, :, 0, 0], flagged)
+
+
+@pytest.mark.parametrize(
+    ("antenna", "spw", "reason"),
+    [
+        ("ea99", "*", "unknown antenna"),
+        ("*", "7:0~63", "unsupported spw selection"),
+        ("*", "3,4", "no spw of"),
+    ],
+)
+def test_apply_user_file_warns_on_lines_that_match_nothing(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    antenna: str,
+    spw: str,
+    reason: str,
+) -> None:
+    ds = _make_flag_ds()
+    flag_file = tmp_path / "flags.txt"
+    flag_file.write_text(
+        f"antenna='{antenna}' spw='{spw}' "
+        "timerange='1858/11/17/00:00:00~1858/11/17/00:01:00'\n"
+    )
+    with caplog.at_level(logging.WARNING, logger="tipopac.flags"):
+        apply(ds, online=False, file=flag_file)
+    assert not ds["flag"].values.any()
+    assert any(reason in rec.getMessage() for rec in caplog.records)
+
+
 def test_apply_online_skipped_when_flag_xml_missing(tmp_path: Path) -> None:
     """An SDM without Flag.xml skips online flags instead of raising."""
     ds = _make_flag_ds()

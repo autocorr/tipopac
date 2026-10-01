@@ -883,7 +883,10 @@ None, shadow: bool = True, shadow_tolerance: float = 0.0)` updates
 - **User file.** Lines of the form
   `antenna='ea05' spw='7' timerange='YYYY/MM/DD/HH:MM:SS~YYYY/MM/DD/HH:MM:SS'`.
   Same field regexes as the online path, plus one for `spw`. `*`,
-  empty, or missing means "all" for the corresponding field.
+  empty, or missing means "all" for the corresponding field. `spw`
+  also takes CASA lists and ranges (`'7,8'`, `'7~9'`); channel
+  selections are rejected. A line that selects no (antenna, spw) cell
+  logs a WARNING and is not counted as applied.
 - **Application.** One interval-overlap mask broadcast across
   `(scan, antenna, spw, polarization, time)` via the `time_utc`
   coord:

@@ -47,6 +47,7 @@ _MJD_EPOCH = datetime(1858, 11, 17, tzinfo=timezone.utc)
 # Field regexes for CASA FLAG_CMD COMMAND strings and user flag-file lines.
 _TIMERANGE_RE = re.compile(r"timerange\s*=\s*'(?P<t0>[^~']+)~(?P<t1>[^']+)'")
 _ANTENNA_RE = re.compile(r"(?<![A-Za-z_])antenna\s*=\s*'?(?P<v>[^&'\s]*)")
+_SPW_ITEM_RE = re.compile(r"^(\d+)(?:~(\d+))?$")
 
 
 def _ymd_to_mjd_sec(s: str) -> float:
@@ -135,37 +136,51 @@ def _or_bit(ds: xr.Dataset, mask: xr.DataArray, bit: FlagBit) -> None:
     ds["flag"] = ds["flag"] | xr.where(mask, np.uint8(bit), np.uint8(0))
 
 
+def _parse_spw_field(spw: str) -> list[int] | None:
+    """Expand a CASA spw selection of ids and ``a~b`` ranges; None if unsupported."""
+    ids: list[int] = []
+    for item in spw.split(","):
+        m = _SPW_ITEM_RE.match(item.strip())
+        if m is None:
+            return None
+        lo = int(m.group(1))
+        ids.extend(range(lo, int(m.group(2) or lo) + 1))
+    return ids
+
+
 def _apply_interval(
     ds: xr.Dataset,
     antenna: str,
     spw: str,
     t_start: float,
     t_end: float,
-) -> None:
+) -> str | None:
     """OR a time-interval flag into ``ds['flag']`` for the selected (antenna, spw).
 
-    ``antenna='*'`` and ``spw='*'`` select all. Unknown antenna or spw names
-    are silently skipped. The (scan, time) interval mask broadcasts over the
-    antenna/spw/polarization dims by name.
+    ``antenna='*'`` and ``spw='*'`` select all; *spw* also takes CASA lists
+    and ranges (``'7,8'``, ``'7~9'``). Returns why the selection matches no
+    (antenna, spw) cell, or None once the flag is applied. The (scan, time)
+    interval mask broadcasts over the antenna/spw/polarization dims by name.
     """
     mask = (ds["time_utc"] >= t_start) & (ds["time_utc"] <= t_end)  # (scan, time)
 
     if antenna != "*":
         ant_coord = ds["antenna"].astype(str)
         if antenna not in ant_coord.values:
-            return
+            return f"unknown antenna {antenna!r}"
         mask = mask & (ant_coord == antenna)
 
     if spw != "*":
-        try:
-            spw_int = int(spw)
-        except ValueError:
-            return
-        if spw_int not in ds["spw"].values:
-            return
-        mask = mask & (ds["spw"] == spw_int)
+        ids = _parse_spw_field(spw)
+        if ids is None:
+            return f"unsupported spw selection {spw!r}"
+        present = [s for s in ids if s in ds["spw"].values]
+        if not present:
+            return f"no spw of {spw!r} in the dataset"
+        mask = mask & ds["spw"].isin(present)
 
     _or_bit(ds, mask, FlagBit.USER)
+    return None
 
 
 def _apply_intervals(
@@ -379,6 +394,9 @@ def _apply_user_flags(ds: xr.Dataset, file: Path) -> None:
             _log.warning("Could not parse user flag line: %r", line)
             continue
         antenna, spw, t_start, t_end = parsed
-        _apply_interval(ds, antenna, spw, t_start, t_end)
+        reason = _apply_interval(ds, antenna, spw, t_start, t_end)
+        if reason is not None:
+            _log.warning("User flag line matches no data (%s): %r", reason, line)
+            continue
         n_applied += 1
     _log.debug("Applied %d user flag commands from %s", n_applied, file)
