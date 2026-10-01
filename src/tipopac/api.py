@@ -219,7 +219,8 @@ def tipopac(
         bands explicitly.
     mode:
         Fit mode. Defaults to ``"independent_tau"`` — per-(scan, ant, spw)
-        opacity Stage-A fit at ``c ≡ 1``, a per-antenna PWV anchor (Stage B),
+        opacity Stage-A fit with a per-pol L/R scale under a geometric-mean
+        gauge, a per-antenna PWV anchor (Stage B),
         and Stage C, which estimates the Tcal scale against that anchor in
         closed form. The other accepted value is
         ``"independent_tau_solve"`` — per-(scan, spw) Stage-A fit solving τ

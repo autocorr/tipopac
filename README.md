@@ -72,9 +72,10 @@ ta.write_caltables(opacity="run/topac.cal", tcal="run/tcal.cal")
 ds = ta.dataset
 ```
 
-The fit runs in three stages: a per-(scan, antenna, spw) opacity fit at
-`c ≡ 1`, then a per-antenna PWV anchor against the precomputed `am` grid,
-then a closed-form Tcal scale pinned to that anchor.
+The fit runs in three stages: a per-(scan, antenna, spw) opacity fit with
+a per-pol L/R scale under a geometric-mean gauge, then a per-antenna PWV
+anchor against the precomputed `am` grid, then a closed-form Tcal scale
+pinned to that anchor.
 
 ## Development
 

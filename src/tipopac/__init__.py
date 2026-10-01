@@ -1,5 +1,5 @@
 # Single-threaded BLAS is materially faster than the default on the per-fit
-# matrix sizes here (~3-param LM, ~170 rows for opacity; up to ~109-param,
+# matrix sizes here (~4-param LM, ~170 rows for opacity; up to ~109-param,
 # ~4590 rows for the global tcal fit). 20× wall speedup measured at full
 # scale; pure overhead at small. Also a hard prerequisite for the
 # multiprocessing.Pool dispatch in fit.py — 40 workers × ~10 default BLAS
