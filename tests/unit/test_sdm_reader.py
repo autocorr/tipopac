@@ -478,7 +478,7 @@ def test_sdm_online_flags_change_flag_array(ds_sdm) -> None:
     from tipopac import flags
 
     before = int((ds_sdm["flag"].values != 0).sum())
-    flags.apply(ds_sdm, online=True, file=None)
+    flags.apply(ds_sdm, online=True, file=None, drive=False)
     delta = int((ds_sdm["flag"].values != 0).sum()) - before
 
     assert delta > 0, "online flags set no cells"
@@ -512,3 +512,20 @@ def test_sdm_ms_parity_shadow_mask(ds_ms, ds_sdm) -> None:
         np.testing.assert_array_equal(masks[0][i][:, jj_ms], masks[1][i][:, jj_sdm])
         n_shadowed += int(masks[0][i][:, jj_ms].sum())
     assert n_shadowed > 0
+
+
+@pytest.mark.slow
+def test_sdm_ms_parity_drive_mask(ds_ms, ds_sdm) -> None:
+    """The MS drops only pre-onset samples, so both drive masks agree on matched times."""
+    from tipopac.defaults import DEFAULT_DRIVE_SETTLE_S
+    from tipopac.pointing import drive_mask
+
+    m_ms = drive_mask(ds_ms, DEFAULT_DRIVE_SETTLE_S).values
+    m_sdm = drive_mask(ds_sdm, DEFAULT_DRIVE_SETTLE_S).values
+    utc_ms, utc_sdm = ds_ms["time_utc"].values, ds_sdm["time_utc"].values
+    n_flagged = 0
+    for i in range(ds_ms.sizes["scan"]):
+        jj_ms, jj_sdm = _common_time_indices(utc_ms[i], utc_sdm[i])
+        np.testing.assert_array_equal(m_ms[i][:, jj_ms], m_sdm[i][:, jj_sdm])
+        n_flagged += int(m_ms[i][:, jj_ms].sum())
+    assert n_flagged > 0

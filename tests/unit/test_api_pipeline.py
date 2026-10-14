@@ -113,6 +113,8 @@ def test_tipopac_forwards_every_argument_to_its_stage(
         flags_file=flag_file,
         flags_shadow=False,
         shadow_tolerance=-2.5,
+        flags_drive=False,
+        drive_settle_s=5.0,
         atm_profile_source="afgl",
         afgl_climatology="midlatitude_winter",
         spillover_model=False,
@@ -136,6 +138,8 @@ def test_tipopac_forwards_every_argument_to_its_stage(
         "file": flag_file,
         "shadow": False,
         "shadow_tolerance": -2.5,
+        "drive": False,
+        "drive_settle_s": 5.0,
     }
     assert by_name["fetch_atm_profile"] == {
         "source": "afgl",

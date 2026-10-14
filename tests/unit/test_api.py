@@ -304,6 +304,7 @@ def test_staged_methods_share_tipopac_parameter_names(method: str) -> None:
         "online",
         "file",
         "shadow",
+        "drive",
         "pwv_step_mm",
         "freq_step_Hz",
     }

@@ -210,7 +210,10 @@ def test_write_dataset_netcdf_flag_carries_cf_bit_attrs(tmp_path: Path) -> None:
     with xr.open_dataset(path) as reopened:
         assert reopened["flag"].dtype == np.uint8
         np.testing.assert_array_equal(
-            reopened["flag"].attrs["flag_masks"], [1, 2, 4, 8]
+            reopened["flag"].attrs["flag_masks"], [1, 2, 4, 8, 16]
         )
-        assert reopened["flag"].attrs["flag_meanings"] == "no_data online user shadow"
+        assert (
+            reopened["flag"].attrs["flag_meanings"]
+            == "no_data online user shadow drive"
+        )
         assert reopened["flag"].attrs["flag_meanings"] == schema.FLAG_MEANINGS

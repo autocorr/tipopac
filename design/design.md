@@ -45,7 +45,8 @@ tipping-scan data, without requiring a CASA runtime.
   **once per analysis** (during grid build), never inside the
   per-sample fit loop.
 - Shadowed samples are flagged geometrically from the encoder pointing
-  (§8); v2.6 applied no shadow flags to switched power.
+  (§8); v2.6 applied no shadow flags to switched power. Samples before
+  the elevation drive, and its first 3 s, are flagged too (§8).
 - Modern Python: `pyproject.toml` with `uv`, type hints, `ty` for
   type-checking, `ruff` for lint/format, `pytest` for tests.
 
@@ -69,6 +70,8 @@ result: Result = tipopac(
     flags_file=None,
     flags_shadow=True,                               # geometric antenna shadowing (§8)
     shadow_tolerance=0.0,                            # m, CASA sign: > 0 allows overlap
+    flags_drive=True,                                # pre-drive, settle and trailing-hold samples (§8)
+    drive_settle_s=3.0,                              # s after drive onset
     atm_profile_source="open-meteo",                 # | "afgl"
     afgl_climatology="auto",                         # | "midlatitude_summer" | ...
     group_duration_s=7200.0,                         # Stage-B time grouping; None = one group
@@ -85,7 +88,8 @@ result: Result = tipopac(
 from tipopac import TippingAnalysis
 
 ta = TippingAnalysis.from_path("data/tip_test.ms", scans=None, bands=None)
-ta.apply_flags(online=True, file=None, shadow=True, shadow_tolerance=0.0)
+ta.apply_flags(online=True, file=None, shadow=True, shadow_tolerance=0.0,
+               drive=True, drive_settle_s=3.0)
 ta.fetch_atm_profile(source="open-meteo")
 ta.build_atm_grids()
 ta.fit(mode="independent_tau")
@@ -147,7 +151,8 @@ Each `TippingAnalysis` method mutates `self._ds` in place:
   apply scan and band selection at read time, build dataset, validate
   against §4 schema. Defaults: every DO_SKYDIP scan, only high-
   frequency receivers (`Ku, K, Ka, Q`).
-- `apply_flags(online, file, shadow, shadow_tolerance)` — populate
+- `apply_flags(online, file, shadow, shadow_tolerance, drive,
+  drive_settle_s)` — populate
   `ds["flag"]` (§8).
 - `fetch_atm_profile(source, afgl_climatology)` — attach atmospheric
   profile to `ds` (§7.1). Idempotent.
@@ -241,6 +246,11 @@ SysPower time mask over the scan window; and SDM weather reads only the
 `Station_0` rows, the WX monitor, where the MS WEATHER subtable is
 already single-station.
 
+The scan windows differ too: the SDM (`Scan.xml`) keeps 1–4 samples at
+each scan start and end that the MS (`msmd.timesforscan`) drops. The
+leading ones all fall inside the `drive` flag (§8). The trailing ones are
+mostly still in the drive and are fit.
+
 ### SDM ↔ MS column mapping
 
 Both readers must produce datasets that pass `schema.validate(ds)` —
@@ -324,6 +334,7 @@ Flag bits (schema.FlagBit; CF flag_masks/flag_meanings on the NetCDF var)
   2  online     MS FLAG_CMD / SDM Flag.xml
   4  user       user flag file
   8  shadow     geometric antenna shadowing (§8)
+  16 drive      before elevation-drive onset + settle, or after drive end (§8)
 
 Data variables — fit results (filled by fit.py)
   Tsys          (scan, antenna, spw, polarization, time)   float32   K
@@ -384,6 +395,7 @@ Attrs
   stage_b_tau_floor   : str  (JSON; per-band fractional τ floor of the Stage-B cost, §6)
   n_encoder_glitches  : int              (pointing samples repaired by the reader despike, §3)
   shadow_tolerance_m  : float            (tolerance of the shadow flagging, §8; absent when off)
+  drive_settle_s      : float            (settle window after drive onset, §8; absent when off)
 ```
 
 ### 4.1 Representation choices
@@ -855,8 +867,8 @@ Stage B's PWV fit — there is no second am run downstream.
 ## 8. Flagging
 
 A single entry point: `flags.apply(ds, online: bool, file: Path |
-None, shadow: bool = True, shadow_tolerance: float = 0.0)` updates
-`ds["flag"]` in place.
+None, shadow: bool = True, shadow_tolerance: float = 0.0, drive: bool =
+True, drive_settle_s: float = 3.0)` updates `ds["flag"]` in place.
 
 - **Online flags.** Rows whose `REASON` is **not** in
   `{ANTENNA_NOT_ON_SOURCE, SHADOW, CLIP_ZERO_ALL}` — the v2.6
@@ -884,6 +896,18 @@ None, shadow: bool = True, shadow_tolerance: float = 0.0)` updates
   Tsys measurably. The `SHADOW` / `CLIP_ZERO_ALL` `FLAG_CMD` rows are
   mode directives with no timerange, not per-integration flags, so they
   stay excluded.
+- **Drive transients.** `pointing.drive_mask`, applied after shadowing.
+  Per (scan, antenna), a sample is moving when its encoder elevation
+  rate since the previous sample is ≥ 0.2 °/s in the tip direction (the
+  sign of the median rate). The drive runs from the first to the last
+  run of ≥ 3 moving samples. Samples before onset + `drive_settle_s`
+  and after the drive end are flagged. Each tip opens with about 6
+  samples at a constant stored elevation, or slewing the other way,
+  that sit off the moving-tip model by a step whose sign follows the tip
+  direction; the first seconds of the drive are still biased, which
+  fits slow ACUs lagging the command. 3 s removes most of that bias at
+  Ka. The stored encoder equals the target, so the true antenna position
+  in these samples is unknown.
 - **User file.** Lines of the form
   `antenna='ea05' spw='7' timerange='YYYY/MM/DD/HH:MM:SS~YYYY/MM/DD/HH:MM:SS'`.
   Same field regexes as the online path, plus one for `spw`. `*`,
@@ -900,9 +924,10 @@ None, shadow: bool = True, shadow_tolerance: float = 0.0)` updates
   accumulate it at `(scan, antenna, time)` and broadcast once per
   batch rather than once per command; user-file flags broadcast per
   command, since they may select an spw. Each source ORs its own bit
-  (`ONLINE`, `USER`, `SHADOW`) into `ds["flag"]`, so a cell keeps every
-  reason. The shadow mask is `(scan, antenna, time)` and broadcasts the
-  same way; `attrs["shadow_tolerance_m"]` records the tolerance used.
+  (`ONLINE`, `USER`, `SHADOW`, `DRIVE`) into `ds["flag"]`, so a cell
+  keeps every reason. The shadow and drive masks are `(scan, antenna,
+  time)` and broadcast the same way; `attrs["shadow_tolerance_m"]` and
+  `attrs["drive_settle_s"]` record the settings used.
 
 ---
 

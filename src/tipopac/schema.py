@@ -50,6 +50,7 @@ class FlagBit(enum.IntFlag):
     ONLINE = 2
     USER = 4
     SHADOW = 8
+    DRIVE = 16
 
 
 FLAG_MASKS: np.ndarray = np.array([int(b) for b in FlagBit], dtype=np.uint8)

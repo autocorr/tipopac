@@ -905,3 +905,36 @@ def test_factory_datasets_have_no_shadowing() -> None:
     for ds in (make_tipping_dataset(), make_fitted_dataset()):
         ds = apply(ds, online=False, file=None)
         assert not (ds["flag"].values & schema.FlagBit.SHADOW).any()
+
+
+def _drive_ds() -> xr.Dataset:
+    """Both antennas hold for t<5, then drive at 0.3 deg/s from t=5."""
+    ds = _make_flag_ds(n_time=20)
+    ds["zenith_angle"].values[..., 5:] = 45.0 - 0.3 * np.arange(1, 16)
+    return ds
+
+
+def test_drive_sets_only_the_drive_bit_before_onset_plus_settle() -> None:
+    ds = apply(_drive_ds(), online=False, file=None)
+    flag = ds["flag"].values
+    assert (flag[..., :8] == schema.FlagBit.DRIVE).all()
+    assert not flag[..., 8:].any()
+    assert ds.attrs["drive_settle_s"] == 3.0
+
+
+def test_drive_composes_with_online_flags() -> None:
+    ds = _drive_ds()
+    _apply_intervals(ds, [("ea01", 6.0, 9.0)])
+    apply(ds, online=False, file=None, drive_settle_s=1.0)
+    flag = ds["flag"].values[0, 0, 0, 0]
+    assert flag[4] == schema.FlagBit.DRIVE
+    assert flag[5] == schema.FlagBit.DRIVE
+    assert flag[6] == schema.FlagBit.ONLINE
+    assert flag[10] == 0
+    assert ds.attrs["drive_settle_s"] == 1.0
+
+
+def test_drive_off_sets_nothing() -> None:
+    ds = apply(_drive_ds(), online=False, file=None, drive=False)
+    assert not ds["flag"].values.any()
+    assert "drive_settle_s" not in ds.attrs

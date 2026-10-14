@@ -1,4 +1,4 @@
-"""Unit tests for `tipopac.pointing.despike_encoder`."""
+"""Unit tests for `tipopac.pointing.despike_encoder` and `drive_mask`."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import xarray as xr
 
-from tipopac.pointing import despike_encoder
+from tipopac.pointing import despike_encoder, drive_mask
 
 BIT_FLIPS = (360 / 256, 360 / 128, 360 / 64, 360 / 8)
 
@@ -133,3 +133,68 @@ def test_short_scan_is_skipped() -> None:
     ds = despike_encoder(_ds(za, np.full(za.size, 5.0)))
     np.testing.assert_array_equal(_za(ds), za.astype(np.float32))
     assert ds.attrs["n_encoder_glitches"] == 0
+
+
+def _lead_ramp(n_lead: int = 6, n_ramp: int = 40, n_hold: int = 0) -> np.ndarray:
+    """Stationary lead, a 0.3 deg/s elevation ramp, then an optional hold."""
+    ramp = 66.0 - 0.3 * np.arange(1, n_ramp + 1, dtype=np.float64)
+    return np.concatenate([np.full(n_lead, 66.0), ramp, np.full(n_hold, ramp[-1])])
+
+
+def _drive(za: np.ndarray, settle_s: float = 3.0, n_pad: int = 0) -> np.ndarray:
+    return drive_mask(_ds(za, np.full(za.size, 5.0), n_pad=n_pad), settle_s).values[
+        0, 0
+    ]
+
+
+def test_drive_flags_the_lead_and_the_settle_window() -> None:
+    mask = _drive(_lead_ramp())
+    assert mask[:9].all()
+    assert not mask[9:].any()
+
+
+def test_drive_without_settle_flags_the_lead_only() -> None:
+    mask = _drive(_lead_ramp(), settle_s=0.0)
+    assert mask[:6].all()
+    assert not mask[6:].any()
+
+
+def test_drive_without_motion_flags_nothing() -> None:
+    assert not _drive(np.full(30, 45.0)).any()
+
+
+def test_drive_leaves_the_pad_unflagged() -> None:
+    mask = _drive(_lead_ramp(), n_pad=7)
+    assert mask[:9].all()
+    assert not mask[-7:].any()
+
+
+def test_drive_ignores_a_lead_glitch() -> None:
+    za = _lead_ramp()
+    za[2] += 1.0
+    mask = _drive(za, settle_s=0.0)
+    assert mask[:6].all()
+    assert not mask[6:].any()
+
+
+def test_drive_flags_a_trailing_hold() -> None:
+    mask = _drive(_lead_ramp(n_hold=5))
+    assert mask[:9].all()
+    assert not mask[9:46].any()
+    assert mask[46:].all()
+
+
+def test_drive_mask_dims() -> None:
+    ds = _ds(_lead_ramp(), np.full(46, 5.0))
+    ds = xr.concat([ds, ds], dim="antenna")
+    mask = drive_mask(ds, 3.0)
+    assert mask.dims == ("scan", "antenna", "time")
+    assert mask.shape == (1, 2, 46)
+
+
+def test_drive_counts_a_reverse_lead_as_pre_drive() -> None:
+    za = _lead_ramp()
+    za[:6] = 66.0 + 0.3 * np.arange(-5, 1)
+    mask = _drive(za)
+    assert mask[:9].all()
+    assert not mask[9:].any()

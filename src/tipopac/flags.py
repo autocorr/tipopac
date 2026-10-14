@@ -1,7 +1,8 @@
-"""Online, user-file and shadow flag application for tipopac (design.md §8).
+"""Online, user-file, shadow and drive flag application for tipopac (design.md §8).
 
-Public entry point: `apply(ds, online, file, shadow, shadow_tolerance)` —
-updates ds['flag'] in-place, each source OR-ing its own `FlagBit`.
+Public entry point: `apply(ds, online, file, shadow, shadow_tolerance,
+drive, drive_settle_s)` — updates ds['flag'] in-place, each source OR-ing
+its own `FlagBit`.
 
 Application uses a single interval-overlap expression per flag command:
     (time_utc >= t_start) & (time_utc <= t_end)
@@ -30,7 +31,8 @@ import numpy as np
 import xarray as xr
 
 from tipopac._casa import import_casatools
-from tipopac.defaults import DEFAULT_SHADOW_TOLERANCE_M
+from tipopac.defaults import DEFAULT_DRIVE_SETTLE_S, DEFAULT_SHADOW_TOLERANCE_M
+from tipopac.pointing import drive_mask
 from tipopac.schema import FlagBit
 from tipopac.shadow import flag_mask
 
@@ -241,14 +243,18 @@ def apply(
     file: Path | None,
     shadow: bool = True,
     shadow_tolerance: float = DEFAULT_SHADOW_TOLERANCE_M,
+    drive: bool = True,
+    drive_settle_s: float = DEFAULT_DRIVE_SETTLE_S,
 ) -> xr.Dataset:
-    """Apply online, user-file and shadow flags into ds['flag'] in-place.
+    """Apply online, user-file, shadow and drive flags into ds['flag'] in-place.
 
     online=True reads FLAG_CMD from an MS, or Flag.xml from an SDM, at
     ds.attrs['source_path'].
     file, if given, is a path to a text file with one flag command per line.
-    shadow=True ORs the geometric shadow mask (`shadow.flag_mask`) in last,
+    shadow=True ORs the geometric shadow mask (`shadow.flag_mask`) in,
     with shadow_tolerance in metres.
+    drive=True ORs the pre-drive, settle and trailing-hold mask
+    (`pointing.drive_mask`) in last, with drive_settle_s in seconds.
     Returns ds (same object, flag variable updated).
     """
     if online:
@@ -266,6 +272,9 @@ def apply(
     if shadow:
         _apply_shadow_flags(ds, shadow_tolerance)
 
+    if drive:
+        _apply_drive_flags(ds, drive_settle_s)
+
     return ds
 
 
@@ -281,6 +290,15 @@ def _apply_shadow_flags(ds: xr.Dataset, tolerance: float) -> None:
             n,
             ", ".join(str(a) for a in names),
         )
+
+
+def _apply_drive_flags(ds: xr.Dataset, settle_s: float) -> None:
+    mask = drive_mask(ds, settle_s)
+    _or_bit(ds, mask, FlagBit.DRIVE)
+    ds.attrs["drive_settle_s"] = float(settle_s)
+    n = int(mask.sum())
+    if n:
+        _log.info("Drive-flagged %d (scan, antenna, time) samples", n)
 
 
 def _apply_online_flags_ms(ds: xr.Dataset, source_path: str) -> None:

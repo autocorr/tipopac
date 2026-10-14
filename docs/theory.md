@@ -136,6 +136,18 @@ fraction, so even a small overlap is significant. For this reason the
 default tolerance is $t = 0$. Shadowed samples get the `SHADOW` flag bit
 and do not go into the fit.
 
+### Drive transients
+
+Each tip opens with a few samples taken before the elevation drive
+starts. Their stored elevation is constant, or still moving the other
+way, and they sit off the moving-tip model by a step whose sign follows
+the tip direction. The first seconds of the drive are still biased,
+which fits slow antenna control units lagging the commanded track.
+tipopac finds the drive from the encoder elevation rate in the tip
+direction and gives the `DRIVE` flag bit to the samples before onset,
+to the first `drive_settle_s` (default 3 s) of the drive, and to any
+hold after it ends.
+
 ## Stage A — zenith opacity fit
 
 Stage A fits the tipping curve directly to the data with
@@ -299,7 +311,7 @@ $\tau_z(\nu)$, and Stage C reuses the curve Stage B already wrote.
 Every reader (MS or SDM) produces one `xarray.Dataset` with dimensions
 `scan, antenna, spw, polarization (R, L), time`, plus profile/frequency
 axes. The `time` axis is **per-scan-local and NaN-padded** (no MultiIndex);
-a `flag` reason bitmask (no data, online, user, shadow) masks the
+a `flag` reason bitmask (no data, online, user, shadow, drive) masks the
 padding and bad data, so flag-respecting
 reductions must go through `tipopac.schema.apply_flags(ds, var)`. Variable
 groups cover reader inputs (switched power, zenith angle, Tcal, weather),

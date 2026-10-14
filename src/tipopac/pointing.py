@@ -1,4 +1,4 @@
-"""Encoder despike for the per-sample pointing in the canonical Dataset.
+"""Encoder despike and drive detection for the per-sample pointing in the canonical Dataset.
 
 The VLA encoder stream carries isolated single-bit errors (jumps of
 360°/256 up to 360°/8). `despike_encoder` finds them in `zenith_angle` and
@@ -15,12 +15,15 @@ import logging
 import numpy as np
 import xarray as xr
 
-__all__ = ["despike_encoder"]
+__all__ = ["despike_encoder", "drive_mask"]
 
 _log = logging.getLogger(__name__)
 
 _GLITCH_DEG = 1.0
 _WIDTH = 5
+_DRIVE_MIN_RATE_DEG_S = 0.2
+_DRIVE_MIN_RUN = 3
+_DRIVE_TIME_TOL_S = 1e-3
 
 
 def _extrapolate(t: np.ndarray, x: np.ndarray, i: int, j: int, t0: float) -> float:
@@ -105,3 +108,53 @@ def despike_encoder(ds: xr.Dataset) -> xr.Dataset:
     if n_glitch:
         _log.info("repaired %d encoder glitch samples", n_glitch)
     return ds
+
+
+def _drive_span(t: np.ndarray, el: np.ndarray) -> tuple[int, int] | None:
+    """First and last index of the tip-direction runs of at least `_DRIVE_MIN_RUN` samples."""
+    if t.size < 2:
+        return None
+    rate = np.diff(el) / np.diff(t)
+    moving = np.zeros(t.size, dtype=bool)
+    moving[1:] = rate * np.sign(np.median(rate)) >= _DRIVE_MIN_RATE_DEG_S
+    edges = np.diff(np.concatenate(([0], moving.astype(np.int8), [0])))
+    starts = np.flatnonzero(edges == 1)
+    stops = np.flatnonzero(edges == -1)
+    long = stops - starts >= _DRIVE_MIN_RUN
+    if not long.any():
+        return None
+    return int(starts[long][0]), int(stops[long][-1] - 1)
+
+
+def drive_mask(ds: xr.Dataset, settle_s: float) -> xr.DataArray:
+    """Return the ``(scan, antenna, time)`` mask of samples outside the settled elevation drive.
+
+    Per (scan, antenna), the drive spans the first to the last run of at
+    least `_DRIVE_MIN_RUN` samples whose encoder elevation rate since the
+    previous sample is at least `_DRIVE_MIN_RATE_DEG_S` in the tip
+    direction, the sign of the median rate. A lead slewing the other way
+    therefore counts as pre-drive.
+    Samples before onset + ``settle_s`` and after the drive end are flagged.
+    A (scan, antenna) with no such run and the NaN pad are never flagged.
+    """
+    t_all = ds["time_utc"].transpose("scan", "time").values.astype(np.float64)
+    za = ds["zenith_angle"].transpose("scan", "antenna", "time").values
+    out = np.zeros(za.shape, dtype=bool)
+
+    for i_scan in range(za.shape[0]):
+        t_scan = t_all[i_scan]
+        for i_ant in range(za.shape[1]):
+            keep = np.flatnonzero(np.isfinite(t_scan) & np.isfinite(za[i_scan, i_ant]))
+            t = t_scan[keep]
+            span = _drive_span(t, 90.0 - za[i_scan, i_ant, keep].astype(np.float64))
+            if span is None:
+                continue
+            onset, end = span
+            settled = t[onset] + settle_s - _DRIVE_TIME_TOL_S
+            out[i_scan, i_ant, keep] = (t < settled) | (t > t[end])
+
+    return xr.DataArray(
+        out,
+        dims=("scan", "antenna", "time"),
+        coords={"scan": ds["scan"], "antenna": ds["antenna"]},
+    )

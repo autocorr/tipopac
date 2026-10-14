@@ -20,6 +20,7 @@ from tipopac.atmgrid import (
     grid_freq_span,
 )
 from tipopac.defaults import (
+    DEFAULT_DRIVE_SETTLE_S,
     DEFAULT_GROUP_DURATION_S,
     DEFAULT_MIN_AIRMASS_SPAN,
     DEFAULT_SHADOW_TOLERANCE_M,
@@ -191,6 +192,8 @@ def tipopac(
     flags_file: str | Path | None = None,
     flags_shadow: bool = True,
     shadow_tolerance: float = DEFAULT_SHADOW_TOLERANCE_M,
+    flags_drive: bool = True,
+    drive_settle_s: float = DEFAULT_DRIVE_SETTLE_S,
     atm_profile_source: str = "open-meteo",
     afgl_climatology: str = "auto",
     spillover_model: bool = DEFAULT_SPILLOVER_MODEL,
@@ -241,6 +244,12 @@ def tipopac(
         Shadow tolerance in metres, with CASA ``flagdata`` semantics: a
         positive value allows that much aperture overlap, a negative value
         enlarges the exclusion. Default ``0.0``.
+    flags_drive:
+        Flag the samples before the elevation drive of each tip starts, a
+        settle window after onset, and any hold after it ends, from the
+        encoder elevation rate. Default ``True``.
+    drive_settle_s:
+        Settle window after drive onset, in seconds. Default ``3.0``.
     atm_profile_source:
         ``"open-meteo"`` (default) or ``"afgl"``. Drives the single
         [`TippingAnalysis.fetch_atm_profile`][tipopac.TippingAnalysis.fetch_atm_profile]
@@ -307,6 +316,8 @@ def tipopac(
         file=None if flags_file is None else Path(flags_file),
         shadow=flags_shadow,
         shadow_tolerance=shadow_tolerance,
+        drive=flags_drive,
+        drive_settle_s=drive_settle_s,
     )
     ta.fetch_atm_profile(
         source=atm_profile_source,
@@ -373,12 +384,15 @@ class TippingAnalysis:
         file: Path | None = None,
         shadow: bool = True,
         shadow_tolerance: float = DEFAULT_SHADOW_TOLERANCE_M,
+        drive: bool = True,
+        drive_settle_s: float = DEFAULT_DRIVE_SETTLE_S,
     ) -> None:
         """Flag samples in place, before any profile fetch or fit.
 
-        `online`, `file`, `shadow` and `shadow_tolerance` select as the
-        `flags_online`, `flags_file`, `flags_shadow` and `shadow_tolerance`
-        parameters of [`tipopac`][tipopac.tipopac] do.
+        `online`, `file`, `shadow`, `shadow_tolerance`, `drive` and
+        `drive_settle_s` select as the `flags_online`, `flags_file`,
+        `flags_shadow`, `shadow_tolerance`, `flags_drive` and
+        `drive_settle_s` parameters of [`tipopac`][tipopac.tipopac] do.
         """
         from tipopac import flags
 
@@ -388,6 +402,8 @@ class TippingAnalysis:
             file=file,
             shadow=shadow,
             shadow_tolerance=shadow_tolerance,
+            drive=drive,
+            drive_settle_s=drive_settle_s,
         )
 
     def fetch_atm_profile(
