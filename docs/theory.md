@@ -142,8 +142,12 @@ of the tip. A tip with too few samples, too little range in $S$, a poor
 fit or an extreme $\beta$ takes a stored prior for its band and feed. The
 correction is the identity at the zenith end of each tip. The absolute
 level with no compression cannot be observed from tips; it is a common
-scale, like the common $T_c$ level. `compression_fix=True` is the
-default; `False` uses $D$ as read.
+scale, like the common $T_c$ level. The per-tip slope also absorbs gain
+drift that is correlated with $S$ along the tip. At Ku band, $S$ changes
+least along a tip, so there rising and descending tips can differ by
+about 3 % in $\tau$ after the fix. In K, Ka and Q bands the fix adds
+less than 1 % to this difference or reduces it. `compression_fix=True`
+is the default; `False` uses $D$ as read.
 
 ### Antenna shadowing
 
