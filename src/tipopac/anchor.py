@@ -46,7 +46,7 @@ __all__ = [
 _PWV_MIN_MM: float = DEFAULT_PWV_MIN_MM
 _PWV_MAX_MM: float = DEFAULT_PWV_MAX_MM
 
-_TAU_FLOOR_FRAC: dict[str, float] = {"K": 0.057, "Ka": 0.041, "Q": 0.053}
+_TAU_FLOOR_FRAC: dict[str, float] = {"K": 0.048, "Ka": 0.044, "Q": 0.046}
 
 
 def pwv_at_bound(pwv: np.ndarray) -> np.ndarray:

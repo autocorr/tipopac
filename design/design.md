@@ -77,7 +77,7 @@ result: Result = tipopac(
     group_duration_s=7200.0,                         # Stage-B time grouping; None = one group
     min_airmass_span=0.3,                            # Stage-C leverage floor; below it c is NaN
     spillover_model=True,                            # in-fit η(ν) ground-pickup term (§6)
-    compression_fix=False,                           # per-tip PDIF compression fix (§5.2a)
+    compression_fix=True,                            # per-tip PDIF compression fix (§5.2a)
     n_workers=None,                                  # pool size for the am grid and Stage A; None = serial
     output_dir=Path("."),                            # dir for all outputs; None = compute-only
     plot_elevation_curves=False,                     # opt-in per-cell elevation curves (§9.3)
@@ -484,8 +484,9 @@ mis-scale σ and trip 4σ residual rejection on most samples.
 The switched difference compresses as a power law in the switched sum,
 `D ∝ S^(−β)`, while `S` is linear. Tsys then rises as `Tsys^(1+β)` and τ is
 biased by about `+1.25β` (β ≈ 0.03–0.08 across C–Q). The cause is not known;
-the fix is empirical. With `compression_fix=True` (default `False`), Tsys and σ are formed from
-`D′ = D·(S/S_ref)^β`; `switched_diff` stays as read.
+the fix is empirical. With `compression_fix=True` (the default), Tsys and σ
+are formed from `D′ = D·(S/S_ref)^β`; `switched_diff` stays as read.
+`False` uses `D` as read and is bit-identical to the fit before the fix.
 
 Per (scan, antenna, spw, pol), β is the negated weighted least-squares slope of
 `ln(D/D_ref)` on `ln(S/S_ref)` over the samples with `flag == 0`, finite
@@ -498,7 +499,10 @@ same band in the execution that pass the first two gates (the per-band
 `beta_range`. A failed cell takes the prior β of its (band class, feed), with
 classes C, X, Ku, K-wing, K-line (21.5–23.5 GHz), Ka, Q-low and Q-wing
 (≥ 45 GHz), and that β is still applied. A cell with no valid sample
-(`no_data`) or outside C–Q (`no_prior`) gets β = 0.
+(`no_data`) or outside C–Q (`no_prior`) gets β = 0. The prior is the archive
+median β of the cells that pass all gates, and `CHI2_REF` the archive median
+χ²/dof of the cells that pass the first two, over the Ku–Q archive and the
+C/X wide executions with DRIVE samples flagged.
 
 The correction is the identity at the lowest-airmass quarter of each tip. The
 absolute zero-compression level cannot be observed from tips; it is a common
@@ -507,8 +511,9 @@ channels fall back to the prior and keep their reason code.
 
 ### 5.3 Stage A fit
 
-Computes `Tsys = (S/2)/D · T_c` and `sigma_Tsys` per §5.2, then fits
-the tipping curve. Two routings:
+Computes `Tsys = (S/2)/D′ · T_c` and `sigma_Tsys` per §5.2 from the
+compression-fixed `D′` (§5.2a; `D′ = D` with the fix off), then fits the
+tipping curve. Two routings:
 
 | Mode                    | Unit                   | Free parameters per fit                                   |
 | ----------------------- | ---------------------- | --------------------------------------------------------- |
@@ -632,9 +637,11 @@ report a σ_PWV shrunk by the whole block's cell count.
 σ_eff² = σ_τ² + (f_band · τ_grid(pwv_unscaled_mm, ν_spw))²
 ```
 
-`f_band` (`anchor._TAU_FLOOR_FRAC`, K 5.7 %, Ka 4.1 %, Q 5.3 %; other bands
+`f_band` (`anchor._TAU_FLOOR_FRAC`, K 4.8 %, Ka 4.4 %, Q 4.6 %; other bands
 take the largest) is the per-spw instrument scale in τ — Tcal and gain error
-that Stage A reads as opacity. The floor uses the model τ at the profile's
+that Stage A reads as opacity. It is the robust (1.4826·MAD) scatter of
+`ln(τ_z/τ_am)` about each (scan, antenna, band) median, pooled over the
+cloud-free groups of the archive with the compression fix and the current η. The floor uses the model τ at the profile's
 native PWV, not the measured τ: σ_τ scales with the Tcal error, and weighting
 by it alone pulls PWV low. `ds.attrs["stage_b_tau_floor"]` records the table;
 the Ka/Q cloud PWV (§6.2) uses the same floor.
@@ -681,10 +688,15 @@ and X, linear in Ku/K/Ka/Q — over 3.9–50.5 GHz, 0 outside; the edges at 8, 1
 18, 26.47 and 39.97 GHz fall between adjacent bands' spw centres), and the fit supplies each scan's airmass
 integral, so the emergent δτ is sampling-independent by construction. η falls
 within each band (flat in lower X) and steps up at every band edge but C→X,
-from ≈0.9 % at 4 GHz to ≈0.03 % at 50 GHz. It was derived from a joint fit of per-group PWV and η over
-96 cloud-free `wide_CXUKAQ` executions with amwrap 0.2.1; the Q value also
-absorbs any am O₂-wing error. Re-derive η only with PWV floated, never against
-`am(hrrr_pwv)`.
+from ≈0.8 % at 4 GHz to ≈0.05 % at the top of Ka. It was derived
+(`eta_band_poly_v3`) from a joint fit of per-group PWV and η, with a water
+term in 18–24.5 and 40–50.5 GHz, over 99 cloud-free `wide_CXUKAQ` executions
+with amwrap 0.2.1 and the compression fix (§5.2a) on. Q η is negative above
+≈41.5 GHz (−0.3 % at band centre) and is kept as fitted: EVLA Memo 137 also
+found a low-elevation excess at the bottom of Q band and a deficit at the top.
+The Q value also absorbs any am O₂-wing error. Re-derive η
+only with PWV floated, never against `am(hrrr_pwv)`, and after any change to
+how Tsys is formed.
 `tau_zenith` is therefore spillover-free at the Stage-A output and Stage B
 anchors PWV on it directly — no add-back. The term is `∝ airmass` and τ-independent, i.e. a fixed additive
 offset (no new fit parameter, `dpred/dτ` unchanged). The `tipopac(...,
@@ -1094,6 +1106,10 @@ than broken iframes.
 - **Gauge injection.** Curves with an injected L/R scale
   (`c_R·c_L = 1`, `c_L/c_R ∈ {0.5, 1, 2}`) recover τ and
   `ρ = ln(c_L/c_R)` within 3σ.
+- **PDIF injection recovery.** Synthetic tips with an injected compression
+  `D ∝ S^(−β)` recover β, and with the fix on recover the uncompressed τ.
+- **Compression-fix identity at β = 0.** β = 0 and `compression_fix=False`
+  both give Tsys and τ bit-identical to the uncorrected fit.
 - **Stage-B σ_PWV self-consistency.** On synthetic tipping curves
   with known injected PWV and noise, Cramér–Rao σ_PWV from
   `anchor.anchor_pwv` matches the empirical Monte-Carlo σ across

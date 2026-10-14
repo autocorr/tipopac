@@ -71,6 +71,7 @@ pipeline calls under `if __name__ == "__main__":`; notebooks need no guard.
 | `atm_profile_source` | `"open-meteo"` (default, one HTTP call) or `"afgl"` (offline). |
 | `afgl_climatology` | Which AFGL profile the `"afgl"` source (or an Open-Meteo fallback) uses. Default `"auto"` picks summer/winter from the observation month. |
 | `spillover_model` | Model instrumental ground pickup inside the Stage-A fit. Default `True`. |
+| `compression_fix` | Correct the power-law compression of the switched difference, per tip, before Tsys is formed. Default `True`. |
 | `group_duration_s` | Stage-B time-grouping window in seconds. Default `7200.0`; `None` fits one PWV over all scans. |
 | `min_airmass_span` | Minimum airmass leverage a cell needs before Stage C reports a Tcal. Default `0.3`. |
 | `n_workers` | Process-pool size for the am grid build and the Stage-A fit. `None` runs both serially. |

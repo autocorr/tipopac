@@ -77,10 +77,13 @@ T_\mathrm{spill}(z) = \eta(\nu)\,\mathrm{k2nt}(T_\mathrm{surf},\nu)\,\frac{1}{\c
 $$
 
 $\eta(\nu)$ is the stored **spillover efficiency** — one polynomial in $\nu$
-per receiver band, falling within each band from $\approx 0.9\,\%$ at 4 GHz
-to $\approx 0.03\,\%$ at 50 GHz, and zero outside 3.9–50.5 GHz. It was
+per receiver band, falling within each band from $\approx 0.8\,\%$ at 4 GHz
+to $\approx 0.05\,\%$ at the top of Ka, and zero outside 3.9–50.5 GHz. It was
 derived from a joint fit of PWV and $\eta$ over many executions against a
-forward-model atmosphere.
+forward-model atmosphere, with the compression fix applied. At Q band the
+fitted $\eta$ goes negative above about 41.5 GHz. EVLA Memo 137 also found
+a low-elevation excess at the bottom of Q band and a deficit at the top.
+The Q-band value also absorbs any error in the model O₂-wing opacity.
 
 Carrying the term inside the model, rather than correcting the opacity
 afterwards, matters in two ways. It does not depend on $\tau$, so it shifts
@@ -118,6 +121,29 @@ physically essential part: it is the SNR with which the diode calibrates
 its own gain, and dropping it would mis-scale $\sigma$ and trip outlier
 rejection on most samples. A pedagogical derivation lives in
 `design/sigma_tsys_derivation.md`.
+
+### Switched-difference compression
+
+The switched difference compresses as a power law in the switched sum,
+$D \propto S^{-\beta}$, while $S$ stays linear. $\beta$ is 0.03–0.08 from
+C to Q band. The measured $T_\mathrm{sys}$ then rises as
+$T_\mathrm{sys}^{1+\beta}$, so it is too high at low elevation, and
+$\tau_0$ is biased by about $+1.25\beta$. The cause is not known, so the
+correction is empirical. For each tip (scan, antenna, spw, polarization),
+tipopac fits $\beta$ as the slope of $\ln D$ on $\ln S$ and forms
+$T_\mathrm{sys}$ and its $\sigma$ from
+
+$$
+D' = D\,\left(\frac{S}{S_\mathrm{ref}}\right)^{\beta},
+$$
+
+where $S_\mathrm{ref}$ is the median $S$ over the lowest-airmass quarter
+of the tip. A tip with too few samples, too little range in $S$, a poor
+fit or an extreme $\beta$ takes a stored prior for its band and feed. The
+correction is the identity at the zenith end of each tip. The absolute
+level with no compression cannot be observed from tips; it is a common
+scale, like the common $T_c$ level. `compression_fix=True` is the
+default; `False` uses $D$ as read.
 
 ### Antenna shadowing
 
@@ -222,8 +248,8 @@ $$
 $$
 
 The second term is a floor for the per-spw instrument scale (Tcal and
-gain errors that Stage A reads as opacity). $f_\mathrm{band}$ is 5.7 % at
-K, 4.1 % at Ka and 5.3 % at Q; other bands take the largest value.
+gain errors that Stage A reads as opacity). $f_\mathrm{band}$ is 4.8 % at
+K, 4.4 % at Ka and 4.6 % at Q; other bands take the largest value.
 $\mathrm{PWV}_0$ is the PWV of the unscaled atmospheric profile, so the
 floor depends on neither the measured $\tau$ nor the trial PWV. Without
 it, a cell with a low Tcal has both a higher $\tau$ and a larger

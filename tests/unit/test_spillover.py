@@ -64,7 +64,7 @@ def test_eta_of_nu_zero_outside_range() -> None:
 
 def test_eta_of_nu_vectorized() -> None:
     """Array input evaluates element-wise with the same clamp."""
-    freqs = np.array([3e9, 12e9, 33e9, 45e9, 55e9])
+    freqs = np.array([3e9, 12e9, 22e9, 33e9, 55e9])
     eta = eta_of_nu(freqs)
     assert eta[0] == 0.0 and eta[4] == 0.0
     assert np.all(eta[1:4] > 0.0)

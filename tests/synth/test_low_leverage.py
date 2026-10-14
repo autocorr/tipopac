@@ -108,6 +108,7 @@ def _make_synth_ds(
             "xyz": ["X", "Y", "Z"],
             "frequency": (("spw",), np.array([freq_Hz], dtype=np.float64)),
             "bandwidth": (("spw",), np.array([bandwidth_Hz], dtype=np.float64)),
+            "band": (("spw",), np.array(["X"], dtype="U4")),
             "antenna_position": (
                 ("antenna", "xyz"),
                 np.zeros((n_ant, 3), dtype=np.float64),

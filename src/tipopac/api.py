@@ -274,7 +274,8 @@ def tipopac(
         formed, with a power-law index fitted per tip against the switched
         sum. The raw ``switched_diff`` stays in the dataset, and
         ``compression_beta``, ``compression_sref`` and ``compression_reason``
-        record the correction. Default ``False``.
+        record the correction. Default ``True``; ``False`` uses the
+        switched difference as read.
     group_duration_s:
         Stage-B time grouping. Scans are partitioned into greedy sequential
         windows of at most this many seconds and one PWV per antenna is fit

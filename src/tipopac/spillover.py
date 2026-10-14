@@ -15,7 +15,8 @@ Stage B anchors PWV on it directly with no add-back.
 
 ``ETA_BANDS`` holds η per receiver band (quadratic in C and X, linear above),
 from a joint fit of per-group PWV and η over the wide multi-band executions
-with amwrap 0.2.1. The Q-band value also absorbs any am O₂-wing error.
+with amwrap 0.2.1 and the compression fix on. The Q-band value is negative
+above about 41.5 GHz and also absorbs any am O₂-wing error.
 """
 
 from __future__ import annotations
@@ -43,20 +44,20 @@ ETA_BANDS: tuple[tuple[str, float, float, tuple[float, ...]], ...] = (
         "C",
         3.9,
         8.0,
-        (0.00032800236019941547, -0.0050425218153125565, 0.02365954402396408),
+        (0.00030843882611675136, -0.0047805174607492605, 0.02232275394366471),
     ),
     (
         "X",
         8.0,
         12.0,
-        (-0.00019258222281051446, 0.0034128720892864805, -0.010979051926567014),
+        (-0.0001553966429344984, 0.0027192719270653057, -0.007980592473602922),
     ),
-    ("Ku", 12.0, 18.0, (-0.00031764792439700675, 0.008436807528958225)),
-    ("K", 18.0, 26.47, (-0.00020490133566505487, 0.008085842344590703)),
-    ("Ka", 26.47, 39.97, (-0.00016092065458708774, 0.008425181925529358)),
-    ("Q", 39.97, 50.5, (-0.00018480905873318742, 0.009506291486008003)),
+    ("Ku", 12.0, 18.0, (-0.00021344105197179113, 0.006464635124436265)),
+    ("K", 18.0, 26.47, (-0.0002518914245457568, 0.008026799746652642)),
+    ("Ka", 26.47, 39.97, (-0.0002285437225973311, 0.009646375438875754)),
+    ("Q", 39.97, 50.5, (-0.0008669412381410716, 0.036025808419796836)),
 )
-ETA_MODEL_NAME: str = "eta_band_poly_v2"
+ETA_MODEL_NAME: str = "eta_band_poly_v3"
 ETA_VALID_GHZ: tuple[float, float] = (ETA_BANDS[0][1], ETA_BANDS[-1][2])
 
 
