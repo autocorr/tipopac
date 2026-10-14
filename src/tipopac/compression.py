@@ -8,9 +8,11 @@ formed from ``D′ = D·(S/S_ref)^β``. The references are the medians over the
 lowest-airmass quarter of the tip, so the correction is the identity there; the
 absolute zero-compression level is not observable from tips.
 
-``PRIOR`` is the archive median per-tip β per (band class, feed) and
-``CHI2_REF`` the archive median χ²/dof per band, over the Ku–Q archive and
-the C/X wide executions.
+``CHI2_REF`` is the archive median χ²/dof per band over the cells that pass
+the sample and span gates, and ``PRIOR`` the archive median per-tip β per
+(band class, feed) over the cells that also pass the χ² gate. Both come from
+this estimator on the Ku–Q archive and the C/X wide executions, with
+pre-drive and settle samples flagged.
 """
 
 from __future__ import annotations
@@ -46,30 +48,30 @@ MIN_CHI2_CELLS: int = 50
 MAX_BETA_DEV: float = 0.20
 
 PRIOR: dict[tuple[str, str], float] = {
-    ("C", "R"): 0.0654,
-    ("C", "L"): 0.0687,
-    ("X", "R"): 0.0270,
-    ("X", "L"): 0.0331,
-    ("Ku", "R"): 0.0316,
-    ("Ku", "L"): 0.0399,
-    ("K-wing", "R"): 0.0637,
-    ("K-wing", "L"): 0.0756,
-    ("K-line", "R"): 0.0644,
-    ("K-line", "L"): 0.0827,
-    ("Ka", "R"): 0.0429,
-    ("Ka", "L"): 0.0537,
-    ("Q-low", "R"): 0.0367,
-    ("Q-low", "L"): 0.0546,
-    ("Q-wing", "R"): 0.0677,
+    ("C", "R"): 0.0671,
+    ("C", "L"): 0.0692,
+    ("X", "R"): 0.0318,
+    ("X", "L"): 0.0358,
+    ("Ku", "R"): 0.0315,
+    ("Ku", "L"): 0.0376,
+    ("K-wing", "R"): 0.0653,
+    ("K-wing", "L"): 0.0763,
+    ("K-line", "R"): 0.0656,
+    ("K-line", "L"): 0.0835,
+    ("Ka", "R"): 0.0436,
+    ("Ka", "L"): 0.0539,
+    ("Q-low", "R"): 0.0386,
+    ("Q-low", "L"): 0.0551,
+    ("Q-wing", "R"): 0.0702,
     ("Q-wing", "L"): 0.0933,
 }
 CHI2_REF: dict[str, float] = {
-    "C": 3.3,
-    "X": 2.5,
-    "Ku": 1.6,
-    "K": 1.4,
-    "Ka": 1.6,
-    "Q": 1.4,
+    "C": 3.31,
+    "X": 2.51,
+    "Ku": 1.61,
+    "K": 1.42,
+    "Ka": 1.60,
+    "Q": 1.43,
 }
 
 _K_LINE_GHZ: tuple[float, float] = (21.5, 23.5)
