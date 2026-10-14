@@ -99,6 +99,15 @@ OPTIONAL_DATA_VARS: dict[str, tuple[tuple[str, ...], np.dtype]] = {
         ("scan", "antenna", "spw", "polarization", "time"),
         np.dtype(np.float32),
     ),
+    "compression_beta": (
+        ("scan", "antenna", "spw", "polarization"),
+        np.dtype(np.float32),
+    ),
+    "compression_sref": (
+        ("scan", "antenna", "spw", "polarization"),
+        np.dtype(np.float32),
+    ),
+    "compression_reason": (("scan", "antenna", "spw", "polarization"), np.dtype("O")),
     "tau_zenith": (("scan", "antenna", "spw"), np.dtype(np.float32)),
     "tau_err": (("scan", "antenna", "spw"), np.dtype(np.float32)),
     "T0": (("scan", "antenna", "spw", "polarization"), np.dtype(np.float32)),

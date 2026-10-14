@@ -25,7 +25,13 @@ import scipy.sparse as _sp
 import xarray as xr
 from scipy.optimize import least_squares
 
-from tipopac.defaults import DEFAULT_SPILLOVER_MODEL
+from tipopac.compression import (
+    COMPRESSION_FIX_NAME,
+    apply_compression,
+    compression_gates_json,
+    fit_compression,
+)
+from tipopac.defaults import DEFAULT_COMPRESSION_FIX, DEFAULT_SPILLOVER_MODEL
 from tipopac.physics import T_CMB, k2nt, mean_radiating_T
 from tipopac.schema import surface_T_mean
 from tipopac.spillover import ETA_MODEL_NAME, eta_bands_json, spillover_tsys
@@ -41,6 +47,7 @@ _TAU_HI: float = 1.0  # zenith τ upper bound (physical prior across VLA bands)
 _RHO_MAX: float = float(np.log(8.0))
 
 _ALLOWED_MODES = ("tau_per_antenna", "tcal_solve")
+_COMPRESSION_VARS = ("compression_beta", "compression_sref", "compression_reason")
 
 
 def fit_dataset(
@@ -50,6 +57,7 @@ def fit_dataset(
     t_mean: np.ndarray | None = None,
     n_workers: int | None = None,
     spillover_model: bool = DEFAULT_SPILLOVER_MODEL,
+    compression_fix: bool = DEFAULT_COMPRESSION_FIX,
 ) -> None:
     """Fit tipping curves and write result variables into *ds* in-place.
 
@@ -85,6 +93,12 @@ def fit_dataset(
         model so ``tau_zenith`` is fit spillover-free (no Stage-B
         subtraction). ``False`` reproduces the pre-spillover fit and clears
         the ``spillover_model`` dataset attrs.
+    compression_fix:
+        When ``True``, Tsys is formed from the compression-fixed switched
+        difference (:mod:`tipopac.compression`) and ``compression_beta``,
+        ``compression_sref`` and ``compression_reason`` are written.
+        ``switched_diff`` stays as read. ``False`` removes those vars and
+        the ``compression_fix`` dataset attrs.
 
     Raises
     ------
@@ -94,7 +108,24 @@ def fit_dataset(
     if mode not in _ALLOWED_MODES:
         raise ValueError(f"mode must be one of {_ALLOWED_MODES!r}, got {mode!r}")
 
-    ds["Tsys"] = _compute_tsys(ds)
+    diff = None
+    if compression_fix:
+        comp = fit_compression(ds)
+        diff = apply_compression(ds, comp)
+        dims = ("scan", "antenna", "spw", "polarization")
+        ds["compression_beta"] = (dims, comp["beta"].values.astype(np.float32))
+        ds["compression_sref"] = (dims, comp["s_ref"].values.astype(np.float32))
+        ds["compression_reason"] = (dims, comp["reason"].values)
+        ds.attrs["compression_fix"] = COMPRESSION_FIX_NAME
+        ds.attrs["compression_gates"] = compression_gates_json()
+    else:
+        for name in _COMPRESSION_VARS:
+            if name in ds:
+                del ds[name]
+        ds.attrs.pop("compression_fix", None)
+        ds.attrs.pop("compression_gates", None)
+
+    ds["Tsys"] = _compute_tsys(ds, diff)
     ds["sigma_Tsys"] = _compute_sigma_tsys(ds)
     Tsys_arr = ds["Tsys"].values
     sigma_vals = ds["sigma_Tsys"].values
@@ -247,13 +278,20 @@ def fit_dataset(
 # ---------------------------------------------------------------------------
 
 
-def _compute_tsys(ds: xr.Dataset) -> xr.DataArray:
+def _compute_tsys(
+    ds: xr.Dataset, diff_values: np.ndarray | None = None
+) -> xr.DataArray:
     """Compute Tsys = (switched_sum/2) / switched_diff * tcal_ref (float32).
 
     Cells where switched_diff ≤ 0 or switched_sum ≤ 0 are NaN (v2.6:1230-1234).
     ``tcal_ref(antenna, spw, polarization)`` broadcasts by dim name.
+    *diff_values*, in canonical dim order, replaces ``switched_diff``.
     """
     diff = ds["switched_diff"]  # (scan, ant, spw, pol, time)
+    if diff_values is not None:
+        diff = diff.transpose("scan", "antenna", "spw", "polarization", "time").copy(
+            data=diff_values
+        )
     ssum = ds["switched_sum"]
     with np.errstate(divide="ignore", invalid="ignore"):
         tsys = (ssum / 2.0) / diff * ds["tcal_ref"]

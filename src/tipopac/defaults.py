@@ -13,6 +13,7 @@ pulling scipy into ``import tipopac``.
 """
 
 DEFAULT_SPILLOVER_MODEL: bool = True
+DEFAULT_COMPRESSION_FIX: bool = False
 DEFAULT_GROUP_DURATION_S: float | None = 7200.0
 DEFAULT_MIN_AIRMASS_SPAN: float = 0.3
 DEFAULT_SHADOW_TOLERANCE_M: float = 0.0

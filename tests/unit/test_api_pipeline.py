@@ -118,6 +118,7 @@ def test_tipopac_forwards_every_argument_to_its_stage(
         atm_profile_source="afgl",
         afgl_climatology="midlatitude_winter",
         spillover_model=False,
+        compression_fix=True,
         group_duration_s=None,
         min_airmass_span=0.7,
         n_workers=4,
@@ -150,6 +151,7 @@ def test_tipopac_forwards_every_argument_to_its_stage(
         "mode": "independent_tau_solve",
         "n_workers": 4,
         "spillover_model": False,
+        "compression_fix": True,
         "group_duration_s": None,
         "min_airmass_span": 0.7,
     }

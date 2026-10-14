@@ -20,6 +20,7 @@ from tipopac.atmgrid import (
     grid_freq_span,
 )
 from tipopac.defaults import (
+    DEFAULT_COMPRESSION_FIX,
     DEFAULT_DRIVE_SETTLE_S,
     DEFAULT_GROUP_DURATION_S,
     DEFAULT_MIN_AIRMASS_SPAN,
@@ -197,6 +198,7 @@ def tipopac(
     atm_profile_source: str = "open-meteo",
     afgl_climatology: str = "auto",
     spillover_model: bool = DEFAULT_SPILLOVER_MODEL,
+    compression_fix: bool = DEFAULT_COMPRESSION_FIX,
     group_duration_s: float | None = DEFAULT_GROUP_DURATION_S,
     min_airmass_span: float = DEFAULT_MIN_AIRMASS_SPAN,
     n_workers: int | None = None,
@@ -267,6 +269,12 @@ def tipopac(
         directly. ``False`` reproduces the pre-spillover fit for
         parity/repro. This replaces the retired flat post-hoc δτ de-bias; the
         old ``0.0036`` behaviour is intentionally not preserved.
+    compression_fix:
+        Correct the switched difference for PDIF compression before Tsys is
+        formed, with a power-law index fitted per tip against the switched
+        sum. The raw ``switched_diff`` stays in the dataset, and
+        ``compression_beta``, ``compression_sref`` and ``compression_reason``
+        record the correction. Default ``False``.
     group_duration_s:
         Stage-B time grouping. Scans are partitioned into greedy sequential
         windows of at most this many seconds and one PWV per antenna is fit
@@ -328,6 +336,7 @@ def tipopac(
         mode=mode,
         n_workers=n_workers,
         spillover_model=spillover_model,
+        compression_fix=compression_fix,
         group_duration_s=group_duration_s,
         min_airmass_span=min_airmass_span,
     )
@@ -562,6 +571,7 @@ class TippingAnalysis:
         *,
         n_workers: int | None = None,
         spillover_model: bool = DEFAULT_SPILLOVER_MODEL,
+        compression_fix: bool = DEFAULT_COMPRESSION_FIX,
         group_duration_s: float | None = DEFAULT_GROUP_DURATION_S,
         min_airmass_span: float = DEFAULT_MIN_AIRMASS_SPAN,
     ) -> None:
@@ -596,6 +606,7 @@ class TippingAnalysis:
                 mode,
                 n_workers=n_workers,
                 spillover_model=spillover_model,
+                compression_fix=compression_fix,
                 group_duration_s=group_duration_s,
                 min_airmass_span=min_airmass_span,
             )
@@ -609,6 +620,7 @@ class TippingAnalysis:
         *,
         n_workers: int | None,
         spillover_model: bool,
+        compression_fix: bool,
         group_duration_s: float | None,
         min_airmass_span: float,
     ) -> None:
@@ -635,6 +647,7 @@ class TippingAnalysis:
             t_mean=t_mean,
             n_workers=n_workers,
             spillover_model=spillover_model,
+            compression_fix=compression_fix,
         )
 
         attach_stage_b(

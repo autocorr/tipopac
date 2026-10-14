@@ -77,6 +77,7 @@ result: Result = tipopac(
     group_duration_s=7200.0,                         # Stage-B time grouping; None = one group
     min_airmass_span=0.3,                            # Stage-C leverage floor; below it c is NaN
     spillover_model=True,                            # in-fit η(ν) ground-pickup term (§6)
+    compression_fix=False,                           # per-tip PDIF compression fix (§5.2a)
     n_workers=None,                                  # pool size for the am grid and Stage A; None = serial
     output_dir=Path("."),                            # dir for all outputs; None = compute-only
     plot_elevation_curves=False,                     # opt-in per-cell elevation curves (§9.3)
@@ -160,7 +161,7 @@ Each `TippingAnalysis` method mutates `self._ds` in place:
   per-scan `PwvGrid` and stash on `self._grids` (§7.2). Auto-calls
   `fetch_atm_profile` if needed.
 - `fit(mode, n_workers, group_duration_s, min_airmass_span,
-  spillover_model)` — Stage A + Stage B, plus Stage C under
+  spillover_model, compression_fix)` — Stage A + Stage B, plus Stage C under
   `independent_tau`. Auto-calls `build_atm_grids` if needed, passing its
   own `n_workers`. After this `result` is available.
 - `plot(out_dir)` — interactive plot `.html` files via
@@ -339,6 +340,9 @@ Flag bits (schema.FlagBit; CF flag_masks/flag_meanings on the NetCDF var)
 Data variables — fit results (filled by fit.py)
   Tsys          (scan, antenna, spw, polarization, time)   float32   K
   sigma_Tsys    (scan, antenna, spw, polarization, time)   float32   K   radiometer-eq per-sample σ
+  compression_beta   (scan, antenna, spw, polarization)    float32       applied PDIF compression index β (§5.2a); absent when the fix is off
+  compression_sref   (scan, antenna, spw, polarization)    float32       S_ref of the correction; NaN for no_data
+  compression_reason (scan, antenna, spw, polarization)    str           ok | no_data | no_prior | few_samples | low_span | high_chi2 | beta_range
   tau_zenith    (scan, antenna, spw)                       float32   nepers
   tau_err       (scan, antenna, spw)                       float32
   T0            (scan, antenna, spw, polarization)         float32   K   Stage C A/B (the joint fit under independent_tau_solve); NaN where not measured
@@ -392,6 +396,8 @@ Attrs
   cloud_cover_query   : str  (JSON; same fields, for the GFS cloud-cover call; absent when unused)
   spillover_model     : str              (η(ν) model label; absent when the term is off)
   spillover_eta_coef  : str  (JSON; per-band η(ν) ranges and coefficients; absent when the term is off)
+  compression_fix     : str              (compression-fix label, §5.2a; absent when the fix is off)
+  compression_gates   : str  (JSON; gate thresholds, prior and χ² references; absent when the fix is off)
   stage_b_tau_floor   : str  (JSON; per-band fractional τ floor of the Stage-B cost, §6)
   n_encoder_glitches  : int              (pointing samples repaired by the reader despike, §3)
   shadow_tolerance_m  : float            (tolerance of the shadow flagging, §8; absent when off)
@@ -472,6 +478,32 @@ with `Δν` the per-spw bandwidth and `τ_int` the per-sample
 accumulates `τ_int / 2`). The `Tsys / T_c` amplification (~10–60× for
 VLA bands) is the physically essential part — dropping it would
 mis-scale σ and trip 4σ residual rejection on most samples.
+
+### 5.2a Compression fix (`compression.py`)
+
+The switched difference compresses as a power law in the switched sum,
+`D ∝ S^(−β)`, while `S` is linear. Tsys then rises as `Tsys^(1+β)` and τ is
+biased by about `+1.25β` (β ≈ 0.03–0.08 across C–Q). The cause is not known;
+the fix is empirical. With `compression_fix=True` (default `False`), Tsys and σ are formed from
+`D′ = D·(S/S_ref)^β`; `switched_diff` stays as read.
+
+Per (scan, antenna, spw, pol), β is the negated weighted least-squares slope of
+`ln(D/D_ref)` on `ln(S/S_ref)` over the samples with `flag == 0`, finite
+positive `S` and `D`, and a finite airmass, with weight `Δν·τ_int·(D/S)²`.
+`S_ref` and `D_ref` are the medians over the lowest-airmass quarter of those
+samples. Gates, first failure wins: `n < 20` → `few_samples`; S span
+`< 0.05` in ln S → `low_span`; χ²/dof above 3× the median of the cells of the
+same band in the execution that pass the first two gates (the per-band
+`CHI2_REF` when fewer than 50) → `high_chi2`; `|β − prior| > 0.20` →
+`beta_range`. A failed cell takes the prior β of its (band class, feed), with
+classes C, X, Ku, K-wing, K-line (21.5–23.5 GHz), Ka, Q-low and Q-wing
+(≥ 45 GHz), and that β is still applied. A cell with no valid sample
+(`no_data`) or outside C–Q (`no_prior`) gets β = 0.
+
+The correction is the identity at the lowest-airmass quarter of each tip. The
+absolute zero-compression level cannot be observed from tips; it is a common
+scale, like the common Tcal level (§6.1). The fix adds no flag bit; erratic
+channels fall back to the prior and keep their reason code.
 
 ### 5.3 Stage A fit
 
