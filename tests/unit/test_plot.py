@@ -1018,6 +1018,20 @@ def test_compression_vs_frequency_splits_fits_from_fallbacks() -> None:
     assert domains == [[f"ea0{i} {f}" for i in (1, 2, 3) for f in ("L", "R")]] * 2
 
 
+def test_compression_legend_matches_the_t0_legend_with_fallbacks_present() -> None:
+    """Open fallback marks must not strip the legend's click handlers or resize its symbols."""
+    ds = _make_plot_ds(n_ant=3, n_spw=2, with_compression=True, with_stage_c=True)
+    ds["compression_reason"].values[0, 0, 0, :] = "high_chi2"
+    pd_obj = PlotData(ds)
+    beta, t0 = (
+        vl_convert.vegalite_to_vega(c.build().to_dict())["legends"][0]
+        for c in (pd_obj.compression_vs_frequency(), pd_obj.t0_vs_frequency())
+    )
+    assert beta["encode"] == t0["encode"]
+    assert beta["encode"]["symbols"]["interactive"] is True
+    assert beta["symbolStrokeWidth"] == 0
+
+
 def test_compression_vs_frequency_draws_the_prior_per_feed() -> None:
     ds = _make_plot_ds(n_spw=2, success=True, freq_Hz=19e9, with_compression=True)
     spec = PlotData(ds).compression_vs_frequency().build().to_dict()

@@ -330,6 +330,7 @@ class _QuantityVsFrequency(Plot):
             symbolLimit=len(domain),
             labelExpr=_FEED_LABEL_EXPR,
             rowPadding=_FEED_LEGEND_ROW_PADDING,
+            symbolStrokeWidth=0,
         )
         feed_colors = [self.COLOR_L_POL, self.COLOR_R_POL]
         encoding["shape"] = alt.Shape(
@@ -448,6 +449,8 @@ class _QuantityVsFrequency(Plot):
         """Per-feed scatter and mean overlay with the legend selector and "Mean" checkbox.
 
         *hollow_df* rows draw as open marks under the same legend and selection.
+        The selectable scatter precedes them: vega-lite builds a merged legend,
+        click handlers included, from the first layer carrying it.
         """
         selection, show_mean = self._controls()
         scatter = partial(
@@ -473,7 +476,7 @@ class _QuantityVsFrequency(Plot):
         )
         return self._finalize(
             alt.layer(
-                *under, *hollow, self._selectable(scatter(df), selection), mean
+                *under, self._selectable(scatter(df), selection), *hollow, mean
             ).add_params(show_mean),
             title=_scan_title(self.scans),
             width=self.width,
