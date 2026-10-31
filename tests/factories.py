@@ -184,6 +184,7 @@ def make_fitted_dataset(
     with_atm: bool = False,
     with_stage_c: bool = False,
     with_pwv: bool = False,
+    with_compression: bool = False,
     freq_Hz: float = 22.2e9,
     mode: str = "independent_tau_solve",
     tau_shared: bool = False,
@@ -198,6 +199,7 @@ def make_fitted_dataset(
     T0 plot key on;
     *with_pwv* adds the Stage-B anchor vars and the object-dtype
     ``pwv_profile_source``.
+    *with_compression* adds the compression-fix vars, every cell fitted at β=0.05.
     """
     n_time = 5
 
@@ -387,4 +389,15 @@ def make_fitted_dataset(
         ("group",),
         np.array([ds.coords["scan_time_end"].values.max()]),
     )
-    return ds
+    return add_compression_vars(ds) if with_compression else ds
+
+
+def add_compression_vars(ds: xr.Dataset, beta: float = 0.05) -> xr.Dataset:
+    """Copy of *ds* with the compression-fix vars, every cell fitted at *beta*."""
+    cell = ("scan", "antenna", "spw", "polarization")
+    shape = tuple(ds.sizes[d] for d in cell)
+    return ds.assign(
+        compression_beta=(cell, np.full(shape, beta, dtype=np.float32)),
+        compression_sref=(cell, np.full(shape, 2.0, dtype=np.float32)),
+        compression_reason=(cell, np.full(shape, "ok", dtype=object)),
+    )

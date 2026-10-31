@@ -17,9 +17,11 @@ from tipopac.compression import (
     MAX_CHI2_FACTOR,
     MIN_SAMPLES,
     PRIOR,
+    applied_beta,
     apply_compression,
     band_class,
     fit_compression,
+    prior_beta,
 )
 from tipopac.fit import _compute_tsys, fit_dataset
 from tipopac.schema import FlagBit
@@ -288,3 +290,21 @@ def test_fit_dataset_writes_schema_vars_and_attrs() -> None:
     gates = json.loads(ds.attrs["compression_gates"])
     assert gates["max_beta_dev"] == MAX_BETA_DEV
     assert gates["prior"]["K-wing/R"] == _PRIOR_R
+
+
+def test_applied_beta_drops_unapplied_cells_and_marks_fits() -> None:
+    """``no_prior``/``no_data`` cells carry no β, only ``ok`` cells count as fits, and the prior is per feed."""
+    ds = _compressed(0.07, n_ant=4)
+    fit_dataset(ds, mode="tau_per_antenna", spillover_model=False, compression_fix=True)
+    reasons = ["ok", "high_chi2", "no_data", "no_prior"]
+    ds["compression_reason"].values[0, :, 0, 0] = reasons
+    out = applied_beta(ds)
+    np.testing.assert_array_equal(
+        np.isnan(out["beta"].values[0, :, 0, 0]), [False, False, True, True]
+    )
+    np.testing.assert_array_equal(
+        out["fitted"].values[0, :, 0, 0], [True, False, False, False]
+    )
+    assert out["prior"].sel(polarization="R").item() == _PRIOR_R
+    assert out["prior"].sel(polarization="L").item() == _PRIOR_L
+    assert prior_beta(ds)["band_class"].item() == "K-wing"

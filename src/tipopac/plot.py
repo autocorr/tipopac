@@ -13,6 +13,7 @@ Public surface:
   ``PlotData.tcal_vs_frequency(scans=None, kind="fit")``
   ``PlotData.c_vs_frequency(scans=None)``
   ``PlotData.t0_vs_frequency(scans=None)``
+  ``PlotData.compression_vs_frequency(scans=None)``
   ``PlotData.save_all(out_dir)`` — write every plot ``.html`` file.
 """
 
@@ -32,6 +33,7 @@ import pandas as pd
 import xarray as xr
 
 from tipopac.anchor import pwv_at_bound
+from tipopac.compression import applied_beta
 from tipopac.physics import predicted_tsys
 from tipopac.schema import (
     SchemaError,
@@ -47,6 +49,7 @@ from tipopac.timeutils import mjd_s_to_unix_s
 __all__ = [
     "AtmosphericProfile",
     "CVsFrequency",
+    "CompressionVsFrequency",
     "ElevationCurve",
     "FitQualityHeatmap",
     "MeasuredOpacityTable",
@@ -80,6 +83,7 @@ _TAU_Y_DOMAIN: tuple[float, float] = (3e-3, 1.0)
 _TCAL_Y_DOMAIN_K: tuple[float, float] = (0.0, 12.0)
 _C_Y_DOMAIN: tuple[float, float] = (0.0, 2.0)
 _T0_Y_DOMAIN_K: tuple[float, float] = (0.0, 150.0)
+_BETA_Y_DOMAIN: tuple[float, float] = (-0.1, 0.25)
 
 # Name of the checkbox param gating the mean overlay on the frequency plots.
 _SHOW_MEAN_PARAM = "show_mean"
@@ -280,10 +284,10 @@ class _QuantityVsFrequency(Plot):
         )
         return selection, show_mean
 
-    def _x_encoding(self) -> alt.X:
+    def _x_encoding(self, field: str = "frequency_GHz") -> alt.X:
         """Frequency axis, shared so every chart in the set spans the same range."""
         return alt.X(
-            "frequency_GHz:Q",
+            f"{field}:Q",
             title="Frequency [GHz]",
             scale=alt.Scale(domain=self.freq_domain, nice=False),
         )
@@ -349,18 +353,26 @@ class _QuantityVsFrequency(Plot):
         y_title: str,
         y_scale: alt.Scale,
         tooltip: list[Any],
+        filled: bool = True,
+        legend_df: pd.DataFrame | None = None,
         **encodings: Any,
     ) -> alt.Chart:
-        """Per-sample scatter carrying the legend-bound identity encoding."""
+        """Per-sample scatter carrying the legend-bound identity encoding.
+
+        *legend_df* sets the legend domain when the scatter shares its legend
+        with another; it defaults to *df*.
+        """
         return (
             alt.Chart(df)
-            .mark_point(filled=True, size=self.POINT_SIZE)
+            .mark_point(filled=filled, size=self.POINT_SIZE)
             .encode(
                 x=self._x_encoding(),
                 y=alt.Y(f"{value_col}:Q", title=y_title, scale=y_scale),
                 tooltip=tooltip,
                 **encodings,
-                **self._identity_encoding(selection, df),
+                **self._identity_encoding(
+                    selection, df if legend_df is None else legend_df
+                ),
             )
         )
 
@@ -371,18 +383,41 @@ class _QuantityVsFrequency(Plot):
         layer aims it at whichever unit comes first — on the ``c`` chart the
         reference rule, which has neither the legend nor an x encoding.
         """
+        return self._with_feed_field(chart).add_params(selection).interactive()
+
+    def _with_feed_field(self, chart: alt.Chart) -> alt.Chart:
+        """Derive the composite legend field on a per-feed scatter."""
         if self.HAS_FEEDS:
             chart = chart.transform_calculate(**{_FEED_FIELD: _FEED_CALCULATE})
-        return chart.add_params(selection).interactive()
+        return chart
 
     def _feed_frame(
-        self, ds: xr.Dataset, cols: list[str], digits: int
+        self,
+        ds: xr.Dataset,
+        cols: list[str],
+        digits: int,
+        *,
+        labels: tuple[str, ...] = (),
+        extra: tuple[str, ...] = (),
     ) -> tuple[pd.DataFrame, list[Any]]:
-        """Per-scan samples of *cols* (the first is plotted) and their tooltip."""
+        """Per-scan samples of *cols* (the first is plotted) and their tooltip.
+
+        *labels* join the tooltip as nominal fields; *extra* are carried
+        untooltipped for the caller to split on.
+        """
         df = _to_df(
-            ds[cols],
+            ds[[*cols, *labels, *extra]],
             dropna=cols[0],
-            keep=["scan", "antenna", "spw", "polarization", "frequency_GHz", *cols],
+            keep=[
+                "scan",
+                "antenna",
+                "spw",
+                "polarization",
+                "frequency_GHz",
+                *cols,
+                *labels,
+                *extra,
+            ],
         )
         _round(df, frequency_GHz=3, **dict.fromkeys(cols, digits))
         tooltip = [
@@ -392,6 +427,7 @@ class _QuantityVsFrequency(Plot):
             _FEED_TOOLTIP,
             alt.Tooltip("frequency_GHz:Q", format=".3f"),
             *(alt.Tooltip(f"{c}:Q", format=f".{digits}f") for c in cols),
+            *(f"{c}:N" for c in labels),
         ]
         return df, tooltip
 
@@ -407,16 +443,26 @@ class _QuantityVsFrequency(Plot):
         y_scale: alt.Scale,
         value_fmt: str,
         under: tuple[alt.Chart, ...] = (),
+        hollow_df: pd.DataFrame | None = None,
     ) -> alt.LayerChart | alt.FacetChart:
-        """Per-feed scatter and mean overlay with the legend selector and "Mean" checkbox."""
+        """Per-feed scatter and mean overlay with the legend selector and "Mean" checkbox.
+
+        *hollow_df* rows draw as open marks under the same legend and selection.
+        """
         selection, show_mean = self._controls()
-        samples = self._scatter_layer(
-            df,
+        scatter = partial(
+            self._scatter_layer,
             selection=selection,
             value_col=value_col,
             y_title=y_title,
             y_scale=y_scale,
             tooltip=tooltip,
+            legend_df=None if hollow_df is None else pd.concat([df, hollow_df]),
+        )
+        hollow = (
+            ()
+            if hollow_df is None
+            else (self._with_feed_field(scatter(hollow_df, filled=False)),)
         )
         mean = self._mean_layer(
             mean_df,
@@ -426,9 +472,9 @@ class _QuantityVsFrequency(Plot):
             value_fmt=value_fmt,
         )
         return self._finalize(
-            alt.layer(*under, self._selectable(samples, selection), mean).add_params(
-                show_mean
-            ),
+            alt.layer(
+                *under, *hollow, self._selectable(scatter(df), selection), mean
+            ).add_params(show_mean),
             title=_scan_title(self.scans),
             width=self.width,
             interactive=False,
@@ -1663,6 +1709,81 @@ class T0VsFrequency(_QuantityVsFrequency):
         )
 
 
+class CompressionVsFrequency(_QuantityVsFrequency):
+    """Applied PDIF compression index β vs frequency.
+
+    Per-tip fits draw filled and prior fallbacks open, both per (antenna,
+    feed), over dashed per-feed segments at the band-class prior across each
+    spw's band. Cells with
+    no β applied are dropped, and the firebrick mean is over the fits alone.
+    """
+
+    HAS_FEEDS = True
+
+    def build(self) -> alt.LayerChart | alt.FacetChart:
+        ds_sub = self.ds_sub
+        y_title = "PDIF compression index β"
+        y_scale = alt.Scale(domain=list(_BETA_Y_DOMAIN), nice=False)
+
+        beta = applied_beta(ds_sub)
+        df, tooltip = self._feed_frame(
+            ds_sub.assign(beta=beta["beta"], fitted=beta["fitted"]),
+            ["beta", "compression_sref"],
+            digits=4,
+            labels=("compression_reason",),
+            extra=("fitted",),
+        )
+        fitted = df.pop("fitted").astype(bool)
+        mean_df = _mean_frame(
+            _collapse(beta["beta"].where(beta["fitted"]), None),
+            name="mean_beta",
+            digits=4,
+        )
+        return self._feed_chart(
+            df[fitted],
+            mean_df,
+            value_col="beta",
+            mean_col="mean_beta",
+            tooltip=tooltip,
+            y_title=y_title,
+            y_scale=y_scale,
+            value_fmt=".4f",
+            under=self._prior_layers(beta["prior"], y_title, y_scale),
+            hollow_df=df[~fitted],
+        )
+
+    def _prior_layers(
+        self, prior: xr.DataArray, y_title: str, y_scale: alt.Scale
+    ) -> tuple[alt.Chart, ...]:
+        """Dashed per-feed rules at the prior, each spanning its spw's band."""
+        half = self.ds_sub["bandwidth"] / 2e9
+        prior = prior.assign_coords(
+            f_lo=self.ds_sub["frequency_GHz"] - half,
+            f_hi=self.ds_sub["frequency_GHz"] + half,
+        )
+        df = _to_df(
+            prior,
+            name="prior",
+            keep=["band_class", "polarization", "f_lo", "f_hi", "prior"],
+        )
+        _round(df, f_lo=3, f_hi=3, prior=4)
+        return tuple(
+            alt.Chart(df[df["polarization"] == feed])
+            .mark_rule(color=color, strokeDash=[4, 2], strokeWidth=self.LINE_STROKE)
+            .encode(
+                x=self._x_encoding("f_lo"),
+                x2="f_hi:Q",
+                y=alt.Y("prior:Q", title=y_title, scale=y_scale),
+                tooltip=[
+                    alt.Tooltip("band_class:N", title="Band class"),
+                    _FEED_TOOLTIP,
+                    alt.Tooltip("prior:Q", title="Prior β", format=".4f"),
+                ],
+            )
+            for feed, color in zip(_FEED_ORDER, (self.COLOR_L_POL, self.COLOR_R_POL))
+        )
+
+
 class PlotData:
     """Wrap the canonical tipopac dataset and dispatch the four plot types.
 
@@ -1690,6 +1811,11 @@ class PlotData:
 
     def t0_vs_frequency(self, scans: int | list[int] | None = None) -> T0VsFrequency:
         return T0VsFrequency(self.ds, scans)
+
+    def compression_vs_frequency(
+        self, scans: int | list[int] | None = None
+    ) -> CompressionVsFrequency:
+        return CompressionVsFrequency(self.ds, scans)
 
     def atmospheric_profile(
         self, scan: int | None = None, temperature_unit: str = "C"
@@ -1752,6 +1878,8 @@ class PlotData:
           Tcal scale was fitted — Stage C (``sigma_tcal`` present) or the
           legacy ``independent_tau_solve`` joint fit.
         - ``t0_vs_frequency`` when Stage C ran (``sigma_T0`` present).
+        - ``compression_vs_frequency`` when the compression fix ran
+          (``compression_beta`` present).
         """
         out = Path(out_dir)
         out.mkdir(parents=True, exist_ok=True)
@@ -1821,3 +1949,6 @@ class PlotData:
 
         if "sigma_T0" in self.ds.data_vars:
             _save_one(self.t0_vs_frequency, out / "t0_vs_frequency")
+
+        if "compression_beta" in self.ds.data_vars:
+            _save_one(self.compression_vs_frequency, out / "compression_vs_frequency")

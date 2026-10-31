@@ -32,11 +32,14 @@ __all__ = [
     "MIN_CHI2_CELLS",
     "MIN_SAMPLES",
     "MIN_SPAN",
+    "NO_BETA_REASONS",
     "PRIOR",
+    "applied_beta",
     "apply_compression",
     "band_class",
     "compression_gates_json",
     "fit_compression",
+    "prior_beta",
 ]
 
 COMPRESSION_FIX_NAME: str = "tip_v1"
@@ -46,6 +49,7 @@ MIN_SPAN: float = 0.05
 MAX_CHI2_FACTOR: float = 3.0
 MIN_CHI2_CELLS: int = 50
 MAX_BETA_DEV: float = 0.20
+NO_BETA_REASONS: tuple[str, ...] = ("no_prior", "no_data")
 
 PRIOR: dict[tuple[str, str], float] = {
     ("C", "R"): 0.0671,
@@ -86,6 +90,37 @@ def band_class(band: str, freq_Hz: float) -> str:
     if band == "Q":
         return "Q-wing" if nu >= _Q_WING_GHZ else "Q-low"
     return band
+
+
+def prior_beta(ds: xr.Dataset) -> xr.DataArray:
+    """Prior β per (spw, polarization), NaN where the band class has none."""
+    classes = [
+        band_class(str(b), float(f))
+        for b, f in zip(ds.coords["band"].values, ds.coords["frequency"].values)
+    ]
+    pols = [str(p) for p in ds.coords["polarization"].values]
+    prior = [[PRIOR.get((c, p), np.nan) for p in pols] for c in classes]
+    return xr.DataArray(
+        np.array(prior, dtype=np.float64),
+        dims=("spw", "polarization"),
+        coords={
+            "spw": ds.coords["spw"],
+            "polarization": ds.coords["polarization"],
+            "band_class": ("spw", classes),
+        },
+    )
+
+
+def applied_beta(ds: xr.Dataset) -> xr.Dataset:
+    """Applied ``beta`` (NaN where none was), whether it was ``fitted`` per tip, and the ``prior``."""
+    reason = ds["compression_reason"]
+    return xr.Dataset(
+        {
+            "beta": ds["compression_beta"].where(~reason.isin(NO_BETA_REASONS)),
+            "fitted": reason == "ok",
+            "prior": prior_beta(ds),
+        }
+    )
 
 
 def compression_gates_json() -> str:
@@ -173,13 +208,7 @@ def fit_compression(ds: xr.Dataset) -> xr.Dataset:
             out[k][i] = v
 
     bands = ds.coords["band"].values.astype(str)
-    freqs = ds.coords["frequency"].values.astype(np.float64)
-    pols = [str(p) for p in ds.coords["polarization"].values]
-    classes = [band_class(b, f) for b, f in zip(bands, freqs)]
-    prior = np.array([[PRIOR.get((c, p), np.nan) for p in pols] for c in classes])[
-        None, None
-    ]
-    prior = np.broadcast_to(prior, shape)
+    prior = np.broadcast_to(prior_beta(ds).values[None, None], shape)
 
     n, span, chi2, beta_fit = out["n"], out["span"], out["chi2"], out["beta_fit"]
     span_ok = (n >= MIN_SAMPLES) & (span >= MIN_SPAN)
@@ -208,7 +237,7 @@ def fit_compression(ds: xr.Dataset) -> xr.Dataset:
         reason[fail] = code
     fallback = reason != "ok"
     beta[fallback] = prior[fallback]
-    beta[np.isin(reason, ("no_prior", "no_data"))] = 0.0
+    beta[np.isin(reason, NO_BETA_REASONS)] = 0.0
 
     dims = ("scan", "antenna", "spw", "polarization")
     return xr.Dataset(

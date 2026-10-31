@@ -11,8 +11,10 @@ import pytest
 import vl_convert
 import xarray as xr
 
+from tests.factories import add_compression_vars
 from tests.factories import make_fitted_dataset as _make_plot_ds
 from tipopac import plot, schema
+from tipopac.compression import PRIOR
 from tipopac.plot import Plot, PlotData
 from tipopac.tables import measured_opacity_table
 
@@ -32,7 +34,7 @@ def _tooltip_fields(layer_spec: dict) -> list[str]:
 
 
 # The charts whose quantity carries a polarization dim, and so a per-feed legend.
-_FEED_CHARTS = ("tcal_fit", "tcal_ref", "c", "t0")
+_FEED_CHARTS = ("tcal_fit", "tcal_ref", "c", "t0", "compression")
 
 
 def _identity_field(kind: str) -> str:
@@ -224,10 +226,13 @@ def _frequency_charts(pd_obj: PlotData) -> dict[str, alt.LayerChart]:
         "tcal_ref": pd_obj.tcal_vs_frequency(kind="ref").build(),
         "c": pd_obj.c_vs_frequency().build(),
         "t0": pd_obj.t0_vs_frequency().build(),
+        "compression": PlotData(add_compression_vars(pd_obj.ds))
+        .compression_vs_frequency()
+        .build(),
     }
 
 
-@pytest.mark.parametrize("kind", ["tau", "tcal_fit", "tcal_ref", "c", "t0"])
+@pytest.mark.parametrize("kind", ["tau", *_FEED_CHARTS])
 def test_frequency_charts_carry_antenna_controls(kind: str) -> None:
     """Every *-vs-frequency chart gets the legend selector and mean toggle."""
     ds = _make_plot_ds(n_ant=4, n_spw=3, success=True, with_am=True)
@@ -246,7 +251,7 @@ def test_frequency_charts_carry_antenna_controls(kind: str) -> None:
     assert samples["opacity"]["value"] == 0.08
 
 
-@pytest.mark.parametrize("kind", ["tau", "tcal_fit", "tcal_ref", "c", "t0"])
+@pytest.mark.parametrize("kind", ["tau", *_FEED_CHARTS])
 def test_frequency_charts_compile_to_vega(kind: str) -> None:
     """Full Vega-Lite → Vega compile: catches invalid params/transforms.
 
@@ -968,6 +973,69 @@ def test_save_all_emits_t0_only_when_stage_c_ran(tmp_path: Path) -> None:
     assert not (_g(tmp_path / "a") / "t0_vs_frequency.html").exists()
     PlotData(_make_plot_ds(success=True, with_stage_c=True)).save_all(tmp_path / "b")
     assert (_g(tmp_path / "b") / "t0_vs_frequency.html").exists()
+
+
+def _beta_layers(spec: dict) -> tuple[list[dict], list[dict]]:
+    """Rows behind the open (fallback) and filled (fitted) β scatters."""
+    points = [
+        lyr
+        for lyr in spec["layer"]
+        if lyr["mark"]["type"] == "point"
+        and "transform" in lyr
+        and lyr["transform"] != [{"filter": "show_mean"}]
+    ]
+    by_fill = {
+        lyr["mark"]["filled"]: spec["datasets"][lyr["data"]["name"]] for lyr in points
+    }
+    return by_fill[False], by_fill[True]
+
+
+def test_compression_vs_frequency_splits_fits_from_fallbacks() -> None:
+    """Fallbacks draw open, unapplied cells drop out, and the mean is over fits alone."""
+    ds = _make_plot_ds(n_ant=4, n_spw=1, success=True, with_compression=True)
+    ds["compression_beta"].values[0, :, 0, 0] = [0.04, 0.06, 0.0763, 0.0]
+    ds["compression_beta"].values[0, :, 0, 1] = [0.04, 0.06, 0.0653, 0.0]
+    ds["compression_reason"].values[0, :, 0, :] = [
+        ["ok"] * 2,
+        ["ok"] * 2,
+        ["high_chi2"] * 2,
+        ["no_data"] * 2,
+    ]
+    spec = PlotData(ds).compression_vs_frequency().build().to_dict()
+    hollow, filled = _beta_layers(spec)
+
+    assert {r["antenna"] for r in filled} == {"ea01", "ea02"}
+    assert {(r["antenna"], r["compression_reason"]) for r in hollow} == {
+        ("ea03", "high_chi2")
+    }
+    assert "fitted" not in filled[0]
+    assert _mean_rows(spec)[0]["mean_beta"] == pytest.approx(0.05)
+    domains = [
+        lyr["encoding"]["shape"]["scale"]["domain"]
+        for lyr in spec["layer"]
+        if "shape" in lyr.get("encoding", {})
+    ]
+    assert domains == [[f"ea0{i} {f}" for i in (1, 2, 3) for f in ("L", "R")]] * 2
+
+
+def test_compression_vs_frequency_draws_the_prior_per_feed() -> None:
+    ds = _make_plot_ds(n_spw=2, success=True, freq_Hz=19e9, with_compression=True)
+    spec = PlotData(ds).compression_vs_frequency().build().to_dict()
+    rules = [lyr for lyr in spec["layer"] if lyr["mark"]["type"] == "rule"]
+
+    assert [r["mark"]["color"] for r in rules] == [Plot.COLOR_L_POL, Plot.COLOR_R_POL]
+    rows = spec["datasets"][rules[1]["data"]["name"]]
+    assert len(rows) == 2
+    assert rows[0]["prior"] == pytest.approx(PRIOR[("K-wing", "R")])
+    assert rows[0]["f_hi"] - rows[0]["f_lo"] == pytest.approx(2.0)
+
+
+def test_save_all_emits_compression_only_when_the_fix_ran(tmp_path: Path) -> None:
+    PlotData(_make_plot_ds(success=True)).save_all(tmp_path / "a")
+    assert not (_g(tmp_path / "a") / "compression_vs_frequency.html").exists()
+    ds = _make_plot_ds(success=True, with_compression=True)
+    PlotData(ds).save_all(tmp_path / "b")
+    assert (_g(tmp_path / "b") / "compression_vs_frequency.html").exists()
 
 
 def test_save_all_emits_tcal_fit_and_c_in_solve_mode(tmp_path: Path) -> None:
