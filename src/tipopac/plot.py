@@ -444,15 +444,27 @@ class _QuantityVsFrequency(Plot):
         y_scale: alt.Scale,
         value_fmt: str,
         under: tuple[alt.Chart, ...] = (),
+        faded_under: tuple[alt.Chart, ...] = (),
         hollow_df: pd.DataFrame | None = None,
     ) -> alt.LayerChart | alt.FacetChart:
         """Per-feed scatter and mean overlay with the legend selector and "Mean" checkbox.
 
-        *hollow_df* rows draw as open marks under the same legend and selection.
-        The selectable scatter precedes them: vega-lite builds a merged legend,
-        click handlers included, from the first layer carrying it.
+        *faded_under* layers carry no identity, so they fade whenever a legend
+        selection is active. *hollow_df* rows draw as open marks under the same
+        legend and selection, hidden rather than dimmed when deselected since
+        they stack at identical values. The selectable scatter precedes them: vega-lite
+        builds a merged legend, click handlers included, from the first layer
+        carrying it.
         """
         selection, show_mean = self._controls()
+        faded = tuple(
+            layer.encode(
+                opacity=alt.condition(
+                    selection, alt.value(1.0), alt.value(self.OPACITY_DIMMED)
+                )
+            )
+            for layer in faded_under
+        )
         scatter = partial(
             self._scatter_layer,
             selection=selection,
@@ -465,7 +477,15 @@ class _QuantityVsFrequency(Plot):
         hollow = (
             ()
             if hollow_df is None
-            else (self._with_feed_field(scatter(hollow_df, filled=False)),)
+            else (
+                self._with_feed_field(
+                    scatter(hollow_df, filled=False).encode(
+                        opacity=alt.condition(
+                            selection, alt.value(self.OPACITY_POINT), alt.value(0.0)
+                        )
+                    )
+                ),
+            )
         )
         mean = self._mean_layer(
             mean_df,
@@ -476,7 +496,11 @@ class _QuantityVsFrequency(Plot):
         )
         return self._finalize(
             alt.layer(
-                *under, self._selectable(scatter(df), selection), *hollow, mean
+                *under,
+                *faded,
+                self._selectable(scatter(df), selection),
+                *hollow,
+                mean,
             ).add_params(show_mean),
             title=_scan_title(self.scans),
             width=self.width,
@@ -1751,7 +1775,7 @@ class CompressionVsFrequency(_QuantityVsFrequency):
             y_title=y_title,
             y_scale=y_scale,
             value_fmt=".4f",
-            under=self._prior_layers(beta["prior"], y_title, y_scale),
+            faded_under=self._prior_layers(beta["prior"], y_title, y_scale),
             hollow_df=df[~fitted],
         )
 

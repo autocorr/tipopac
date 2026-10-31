@@ -1032,6 +1032,22 @@ def test_compression_legend_matches_the_t0_legend_with_fallbacks_present() -> No
     assert beta["symbolStrokeWidth"] == 0
 
 
+def test_compression_legend_selection_hides_fallbacks_and_fades_the_prior() -> None:
+    """Fallbacks stack at the prior, so a dimmed opacity would sum back to opaque."""
+    ds = _make_plot_ds(n_ant=3, n_spw=2, with_compression=True)
+    ds["compression_reason"].values[0, 0, 0, :] = "high_chi2"
+    spec = PlotData(ds).compression_vs_frequency().build().to_dict()
+    param = next(p["name"] for p in spec["params"] if p.get("bind") == "legend")
+    hollow = next(lyr for lyr in spec["layer"] if lyr["mark"].get("filled") is False)
+    rules = [lyr for lyr in spec["layer"] if lyr["mark"]["type"] == "rule"]
+
+    assert hollow["encoding"]["opacity"]["condition"]["param"] == param
+    assert hollow["encoding"]["opacity"]["value"] == 0.0
+    for rule in rules:
+        assert rule["encoding"]["opacity"]["condition"]["param"] == param
+        assert rule["encoding"]["opacity"]["value"] == Plot.OPACITY_DIMMED
+
+
 def test_compression_vs_frequency_draws_the_prior_per_feed() -> None:
     ds = _make_plot_ds(n_spw=2, success=True, freq_Hz=19e9, with_compression=True)
     spec = PlotData(ds).compression_vs_frequency().build().to_dict()
