@@ -7,7 +7,7 @@ tipping-scan data, without requiring a CASA runtime.
 > **Scope of this document.** Requirements / contract for the current
 > implementation. This file supersedes the earlier design notes. When
 > implementation drifts from this spec, this file is updated in the same
-> commit (see CLAUDE.md).
+> commit (see AGENTS.md).
 
 ---
 

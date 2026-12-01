@@ -1,4 +1,4 @@
-# CLAUDE.md
+# AGENTS.md
 
 This is a clean-Python rewrite of the legacy CASA task `tipopac` (VLA
 tipping-curve opacity / Tcal estimation). The package is `tipopac` under
@@ -19,7 +19,8 @@ tipping-curve opacity / Tcal estimation). The package is `tipopac` under
 ## Toolchain & commands
 
 `uv` with `pyproject.toml` + `uv.lock`. Python ≥ 3.13. Always use
-`uv run python`, never bare `python`.
+`uv run python`, never bare `python` (if `uv`'s global cache is read-only
+inside a sandbox, invoke `.venv/bin/{python,pytest,ruff,ty}` directly).
 
 ```bash
 uv sync                                # install / sync deps
@@ -71,3 +72,11 @@ The integration test is gated by `pytest.mark.slow` and needs the
   testing is regression-focused instead.
 - **`data/` is a symlink** to `../data/`. The MS is large and shared;
   don't write to it.
+
+## Multi-agent roles & orchestration
+
+- Specialist agent roles live in `.agents/agents/` (`explorer`, `implementer`,
+  `reviewer`, `verifier`).
+- For substantial multi-module feature work, activate the `feature-swarm` skill
+  (`.agents/skills/feature-swarm/SKILL.md`) to coordinate the
+  Explorer → Implementer → Reviewer → Verifier pipeline.

@@ -3,7 +3,7 @@
 `run/` (probe scratch) and `old_context/` (superseded notes) are gitignored,
 so any citation of them dangles in a fresh clone — and one of them reached the
 published docs site via a rendered docstring. Conclusions belong in the text;
-probe paths do not. CLAUDE.md's description of `old_context/` itself is out of
+probe paths do not. AGENTS.md's description of `old_context/` itself is out of
 scope here: it documents the directory, it does not cite a file in it.
 """
 
