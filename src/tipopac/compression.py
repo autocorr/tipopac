@@ -22,6 +22,7 @@ import json
 import numpy as np
 import xarray as xr
 
+from tipopac.physics import ZENITH_MAX_DEG
 from tipopac.schema import apply_flags
 
 __all__ = [
@@ -178,9 +179,9 @@ def _cell_sums(
 def fit_compression(ds: xr.Dataset) -> xr.Dataset:
     """Fit the gated per-tip compression index β for every (scan, antenna, spw, polarization).
 
-    Uses the unflagged samples with finite, positive S and D and a finite
-    airmass. Returns ``beta`` (applied), ``beta_fit`` (raw slope),
-    ``s_ref``, ``chi2``, ``n``, ``span`` and ``reason``.
+    Uses the unflagged samples with finite, positive S and D and valid
+    zenith angle (``0 <= z < ZENITH_MAX_DEG``). Returns ``beta`` (applied),
+    ``beta_fit`` (raw slope), ``s_ref``, ``chi2``, ``n``, ``span`` and ``reason``.
     """
     S_all = apply_flags(ds, "switched_sum").transpose(
         "scan", "antenna", "spw", "polarization", "time"
@@ -200,8 +201,10 @@ def fit_compression(ds: xr.Dataset) -> xr.Dataset:
         D = D_all.values[i].astype(np.float64)
         S = np.where(S > 0, S, np.nan)
         D = np.where(D > 0, D, np.nan)
+        za_i = za[i].astype(np.float64)
+        za_ok = np.isfinite(za_i) & (za_i >= 0.0) & (za_i < ZENITH_MAX_DEG)
         with np.errstate(invalid="ignore", divide="ignore"):
-            X = 1.0 / np.cos(np.deg2rad(za[i].astype(np.float64)))
+            X = np.where(za_ok, 1.0 / np.cos(np.deg2rad(za_i)), np.nan)
             w = bw[None, :, None, None] * expo[i][None, None, None, :] * (D / S) ** 2
         X = np.broadcast_to(X[:, None, None, :], S.shape)
         for k, v in _cell_sums(S, D, X, w).items():

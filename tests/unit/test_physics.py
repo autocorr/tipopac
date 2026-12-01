@@ -145,3 +145,23 @@ def test_omitting_cmb_term_biases_tau_low() -> None:
     assert -0.012 < bias < -0.006, f"expected ~-0.8% bias, got {bias:.4%}"
     # The linearised prediction is -Tcmb/Twmt.
     assert bias == pytest.approx(-Tcmb / Twmt, rel=0.25)
+
+
+def test_predicted_tsys_masks_horizon_and_subhorizon_zenith_angles() -> None:
+    """z < 0 or z >= ZENITH_MAX_DEG must produce NaN without exp overflow warnings."""
+    import warnings
+
+    from tests.factories import make_fitted_dataset
+    from tipopac.physics import ZENITH_MAX_DEG, predicted_tsys
+
+    ds = make_fitted_dataset(n_scan=1, n_ant=1, n_spw=1)
+    ds.attrs["mode"] = "independent_tau"
+    ds.attrs["spillover_model"] = "eta_band_poly_v3"
+    ds["zenith_angle"].values[0, 0, :5] = [45.0, ZENITH_MAX_DEG, 90.0, 90.5, -1.0]
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        pred = predicted_tsys(ds)
+
+    assert np.isfinite(pred.values[0, 0, 0, :, 0]).all()
+    assert np.isnan(pred.values[0, 0, 0, :, 1:5]).all()

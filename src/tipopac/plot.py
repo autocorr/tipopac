@@ -652,6 +652,7 @@ class TauVsFrequency(_QuantityVsFrequency):
 
         mean_da, _ = antenna_weighted_tau(ds_sub)
         mean_df = _mean_frame(mean_da, name="mean_tau", digits=4)
+        mean_df = mean_df[mean_df["mean_tau"] > 0.0]
 
         x_enc = self._x_encoding()
         y_scale = alt.Scale(type="log", domain=list(_TAU_Y_DOMAIN), nice=False)
@@ -673,6 +674,8 @@ class TauVsFrequency(_QuantityVsFrequency):
                 ],
             )
             _round(df, frequency_GHz=3, tau_zenith=4, tau_err=4)
+            # Log y-axis rejects zero/negative values (e.g. clamped tau_zenith == 0).
+            df = df[df["tau_zenith"] > 0.0]
             status_scale = alt.Scale(
                 domain=[True, False], range=[self.COLOR_GOOD, self.COLOR_FLAGGED]
             )
@@ -714,6 +717,7 @@ class TauVsFrequency(_QuantityVsFrequency):
                 }
             )
             _round(am_df, frequency_GHz=3, am_tau=4)
+            am_df = am_df[am_df["am_tau"] > 0.0]
             am_line = (
                 alt.Chart(am_df, title="am model")
                 .mark_line(color=self.COLOR_AM_MODEL, strokeWidth=self.LINE_STROKE)

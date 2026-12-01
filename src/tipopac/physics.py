@@ -16,6 +16,7 @@ _Numeric = float | np.ndarray | xr.DataArray
 
 __all__ = [
     "T_CMB",
+    "ZENITH_MAX_DEG",
     "k2nt",
     "mean_radiating_T",
     "predicted_tsys",
@@ -26,6 +27,7 @@ _H: float = 6.6261e-34  # J·s
 _K: float = 1.3806e-23  # J/K
 
 T_CMB: float = 2.725  # K (Fixsen 2009)
+ZENITH_MAX_DEG: float = 89.0  # deg — reject horizon / sub-horizon samples
 
 _GAUGE_MODES: frozenset[str] = frozenset({"independent_tau", "tau_per_antenna"})
 
@@ -88,6 +90,7 @@ def predicted_tsys(
     """
     if z_deg is None:
         z_deg = ds["zenith_angle"]
+    z_deg = z_deg.where((z_deg >= 0.0) & (z_deg < ZENITH_MAX_DEG))
     if ds.attrs.get("mode") in _GAUGE_MODES:
         sign = xr.DataArray([-0.5, 0.5], dims="polarization")
         c = np.exp(sign * ds["rho"])

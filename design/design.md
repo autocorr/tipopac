@@ -490,7 +490,8 @@ are formed from `D′ = D·(S/S_ref)^β`; `switched_diff` stays as read.
 
 Per (scan, antenna, spw, pol), β is the negated weighted least-squares slope of
 `ln(D/D_ref)` on `ln(S/S_ref)` over the samples with `flag == 0`, finite
-positive `S` and `D`, and a finite airmass, with weight `Δν·τ_int·(D/S)²`.
+positive `S` and `D`, and valid zenith angle (`0 ≤ z < 89°`), with weight
+`Δν·τ_int·(D/S)²`.
 `S_ref` and `D_ref` are the medians over the lowest-airmass quarter of those
 samples. Gates, first failure wins: `n < 20` → `few_samples`; S span
 `< 0.05` in ln S → `low_span`; χ²/dof above 3× the median of the cells of the
@@ -583,17 +584,21 @@ the entry on `ρ` as `rho_err`.
 
 **Identifiability and QA gates.** Single tier, five reason strings:
 
-- `ok` — fit converged, reduced χ² ≤ 5, σ_τ / τ < 0.5.
+- `ok` — fit converged, reduced χ² ≤ 5, `0 < τ_z < τ_upper` (outside
+  `1e-6` bound margin), airmass span ≥ `1e-6`, `|ρ| < ln 8`, and σ_τ / τ < 0.5.
 - `poorly_identified` — fit converged but σ_τ / τ > 0.5, σ_τ is
-  non-finite, or τ_z ≤ 0. Fit values are still written;
+  non-finite, airmass span < `1e-6`, `τ_z` sits within `1e-6` of `0`
+  (snapped to `0.0`) or `τ_upper`. Fit values are still written;
   `fit_success` is False so downstream callers decide whether to
   consume them. The τ_z ≤ 0 route is the replacement for v2.6's
   retired negative-τ fallback (§11): non-physical opacity is reported
   as unidentified, not repaired.
-- `too_few_samples` — fewer than 3 unflagged time samples after
-  rejection.
-- `high_chi2` — reduced χ² > 5 after iterative rejection.
-- `fit_failed` — `least_squares` raised or refused to converge.
+- `too_few_samples` — fewer than 3 unflagged valid samples (`0 ≤ z < 89°`)
+  after rejection.
+- `high_chi2` — reduced χ² > 5 after iterative rejection (both per-antenna
+  and global solves).
+- `fit_failed` — `least_squares` raised, returned `success=False`, or
+  railed `|ρ|` at `ln 8`.
 
 The legacy v2.6 cascade (`_STD_RESI`, freq-dependent `_stdtsys` bins,
 `_DZ_MIN`, `_MZ_MIN`, mean-Tsys upper-limit, 3-pass bound escalation)
@@ -646,10 +651,12 @@ native PWV, not the measured τ: σ_τ scales with the Tcal error, and weighting
 by it alone pulls PWV low. `ds.attrs["stage_b_tau_floor"]` records the table;
 the Ka/Q cloud PWV (§6.2) uses the same floor.
 
-Cells with non-finite `τ_z`, non-finite `σ_τ`, or `σ_τ ≤ 0` are
-dropped. Minimisation is `scipy.optimize.minimize_scalar(method=
-"bounded")` against the intersection of the configured PWV search
-range and each contributing grid's `pwv_mm` axis.
+Cells with non-finite `τ_z`, `τ_z ≤ 0`, non-finite `σ_τ`, or `σ_τ ≤ 0` are
+dropped, and `attach_stage_b` masks `fit_success == False` cells (collapsed
+across antennas via `any(dim="antenna")` under shared-τ global modes so
+every antenna keeps the identical PWV). Minimisation is
+`scipy.optimize.minimize_scalar(method="bounded")` against the intersection
+of the configured PWV search range and each contributing grid's `pwv_mm` axis.
 
 **σ_PWV.** Cramér–Rao at the fitted PWV:
 
@@ -942,9 +949,10 @@ True, drive_settle_s: float = 3.0)` updates `ds["flag"]` in place.
   stay excluded.
 - **Drive transients.** `pointing.drive_mask`, applied after shadowing.
   Per (scan, antenna), a sample is moving when its encoder elevation
-  rate since the previous sample is ≥ 0.2 °/s in the tip direction (the
-  sign of the median rate). The drive runs from the first to the last
-  run of ≥ 3 moving samples. Samples before onset + `drive_settle_s`
+  rate since the previous sample is ≥ 0.2 °/s in the dominant tip direction
+  (the direction with the largest total elevation travel across sustained
+  runs of ≥ 3 moving samples). The drive runs from the first to the last
+  qualifying run in that direction. Samples before onset + `drive_settle_s`
   and after the drive end are flagged. Each tip opens with about 6
   samples at a constant stored elevation, or slewing the other way,
   that sit off the moving-tip model by a step whose sign follows the tip

@@ -312,7 +312,9 @@ def select_group(ds: xr.Dataset, group: int) -> xr.Dataset:
     return ds.isel(scan=scans).sel(group=[group])
 
 
-def antenna_weighted_tau(ds: xr.Dataset) -> tuple[xr.DataArray, xr.DataArray]:
+def antenna_weighted_tau(
+    ds: xr.Dataset, *, only_success: bool = False
+) -> tuple[xr.DataArray, xr.DataArray]:
     """Return the 1/σ² antenna-weighted `(tau, err)`, both dims `(scan, spw)`.
 
     The canonical reduction over the antenna axis — opacity is a property of
@@ -320,11 +322,19 @@ def antenna_weighted_tau(ds: xr.Dataset) -> tuple[xr.DataArray, xr.DataArray]:
     (the measured-τ table, the τ-vs-frequency overlay, the TOpac caltable)
     must route through this rather than averaging by hand.
 
-    Cells with non-finite τ or non-positive σ carry zero weight; a
-    `(scan, spw)` with no contributing antenna yields NaN in both outputs.
+    Cells with non-finite or non-positive τ (such as boundary-clamped
+    ``tau_zenith == 0``) or non-positive σ carry zero weight; when
+    *only_success* is True and ``fit_success`` is present on *ds*, cells
+    with ``fit_success == False`` are also excluded. A ``(scan, spw)`` with
+    no contributing antenna yields NaN in both outputs.
     """
+    tau = ds["tau_zenith"]
+    err = ds["tau_err"]
+    keep = tau > 0.0
+    if only_success and "fit_success" in ds.data_vars:
+        keep = keep & ds["fit_success"]
     tau_mean, err_mean = inverse_variance_mean(
-        ds["tau_zenith"], ds["tau_err"], dim="antenna"
+        tau.where(keep), err.where(keep), dim="antenna"
     )
     return tau_mean.transpose("scan", "spw"), err_mean.transpose("scan", "spw")
 

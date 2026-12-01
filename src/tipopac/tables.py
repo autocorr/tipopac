@@ -49,9 +49,12 @@ def measured_opacity_table(
 ) -> tuple[tuple[str, ...], list[MeasuredRow]]:
     """Fitted and model τ at the spw centre frequencies, ascending in frequency.
 
-    One row per ``(scan, spw)`` that has any successful fit. ``tau_measured``
-    is the 1/σ² antenna-weighted mean of ``tau_zenith`` (the reduction the
-    τ-vs-frequency plot draws) and ``tau_err`` its propagated error.
+    One row per ``(scan, spw)`` that has any positive fitted τ (including
+    positive ``poorly_identified`` fits, matching the τ-vs-frequency plot;
+    boundary-clamped ``tau_zenith <= 0`` cells are excluded, while the
+    ``TOpac`` caltable filters strictly to ``fit_success``). ``tau_measured``
+    is the 1/σ² antenna-weighted mean of ``tau_zenith`` and ``tau_err`` its
+    propagated error.
     ``tau_model`` is interpolated from ``am_tau``, which is sampled at the
     run's median fitted PWV — it is a run-level curve, so scans sharing an
     spw get the same value.

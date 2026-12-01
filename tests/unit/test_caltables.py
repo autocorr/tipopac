@@ -201,10 +201,11 @@ def test_build_tcal_rows_zero_row1() -> None:
 
 
 def test_build_tcal_rows_noise_cal_values() -> None:
-    ds = _make_tcalsolve_ds(n_scan=1, n_ant=1, n_spw=1)
+    ds = _make_tcalsolve_ds(n_scan=1, n_ant=2, n_spw=1)
     rows = _build_tcal_rows(ds)
     tcal_R = float(ds["tcal_fit"].values[0, 0, 0, 0])
     tcal_L = float(ds["tcal_fit"].values[0, 0, 0, 1])
+    assert np.isfinite(tcal_R) and np.isfinite(tcal_L)
     np.testing.assert_allclose(rows[0]["NOISE_CAL"][0], [tcal_R, tcal_L])
 
 
@@ -241,7 +242,8 @@ def test_write_tcal_guard_ignores_the_mode_attr(tmp_path: object) -> None:
 
 
 def test_build_tcal_rows_falls_back_to_tcal_ref() -> None:
-    ds = _make_tcalsolve_ds(n_scan=1, n_ant=1, n_spw=1)
+    ds = _make_tcalsolve_ds(n_scan=1, n_ant=2, n_spw=1)
+    assert np.all(np.isfinite(ds["tcal_fit"].values[0, 0, 0, :]))
     ds["tcal_fit"].values[0, 0, 0, :] = np.nan
     row = _build_tcal_rows(ds)[0]
     np.testing.assert_allclose(

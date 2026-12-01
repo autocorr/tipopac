@@ -308,3 +308,21 @@ def test_applied_beta_drops_unapplied_cells_and_marks_fits() -> None:
     assert out["prior"].sel(polarization="R").item() == _PRIOR_R
     assert out["prior"].sel(polarization="L").item() == _PRIOR_L
     assert prior_beta(ds)["band_class"].item() == "K-wing"
+
+
+def test_fit_compression_excludes_horizon_and_subhorizon_za() -> None:
+    """Sub-horizon samples (negative airmass) must not hijack the low-airmass anchor."""
+    ds = _compressed(0.07)
+    ds_flagged = ds.copy(deep=True)
+    ds_flagged["flag"][..., :2] = np.uint8(FlagBit.DRIVE)
+    ref = fit_compression(ds_flagged)
+
+    ds_bad = ds.copy(deep=True)
+    ds_bad["zenith_angle"].values[0, 0, 0] = 90.0
+    ds_bad["zenith_angle"].values[0, 0, 1] = 90.5
+    got = fit_compression(ds_bad)
+
+    assert int(got["n"].values[0, 0, 0, 0]) == int(ref["n"].values[0, 0, 0, 0])
+    np.testing.assert_array_equal(
+        got["beta_fit"].values[0, 0], ref["beta_fit"].values[0, 0]
+    )

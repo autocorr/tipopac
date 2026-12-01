@@ -85,3 +85,29 @@ def test_excess_alone_sets_suspect(monkeypatch) -> None:
     clouds.attach_cloud_diagnostics(ds, {0: grid, 1: grid}, freqs)
     np.testing.assert_allclose(ds["pwv_kaq_excess"].values, [7.0, 0.0], atol=0.02)
     assert ds["cloud_suspect"].values.tolist() == [True]
+
+
+def test_clouds_ignore_unsuccessful_clamped_cells() -> None:
+    """Clamped/poorly_identified cells must not suppress cloud excess opacity."""
+    grid = make_pwv_grid()
+    ds = _ds(n_scan=2)
+    freqs = np.array([27e9, 29e9])
+    ds = ds.assign_coords(frequency=("spw", freqs), band=("spw", ["Ka", "Ka"]))
+    tau_true = grid.lookup(8.0, freqs)[0]
+    ds["tau_zenith"][:] = tau_true[None, None, :]
+    # Antenna 1 gets a cloud-flattened / clamped failed fit with small tau_err.
+    ds["tau_zenith"].values[:, 1, :] = [0.0, 0.0005]
+    ds["tau_err"].values[:, 1, :] = 0.0005
+    ds["fit_success"].values[:, 1, :] = False
+
+    pwv, _ = clouds.kaq_implied_pwv(ds, {0: grid, 1: grid}, freqs)
+    np.testing.assert_allclose(pwv, 8.0, atol=0.05)
+
+    # tau_residual_frac must also ignore the clamped failed cells.
+    tau_grid, _ = grid.lookup(8.0, grid.freq_Hz)
+    ds = ds.drop_vars(["am_freq_grid", "am_tau"]).assign(
+        am_freq_grid=(("frequency_dense",), grid.freq_Hz),
+        am_tau=(("group", "frequency_dense"), tau_grid[None, :]),
+    )
+    resid = clouds.tau_residual_frac(ds)
+    np.testing.assert_allclose(resid.values, 0.0, atol=1e-4)

@@ -111,19 +111,44 @@ def despike_encoder(ds: xr.Dataset) -> xr.Dataset:
 
 
 def _drive_span(t: np.ndarray, el: np.ndarray) -> tuple[int, int] | None:
-    """First and last index of the tip-direction runs of at least `_DRIVE_MIN_RUN` samples."""
+    """First and last index of the tip-direction runs of at least `_DRIVE_MIN_RUN` samples.
+
+    Evaluates sustained runs in both directions and selects the dominant tip
+    direction by total elevation travel (breaking ties by moving sample count),
+    so long stationary holds (median rate 0) or reverse pre-slews plus encoder
+    drift cannot mask or invert the tip direction.
+    """
     if t.size < 2:
         return None
-    rate = np.diff(el) / np.diff(t)
-    moving = np.zeros(t.size, dtype=bool)
-    moving[1:] = rate * np.sign(np.median(rate)) >= _DRIVE_MIN_RATE_DEG_S
-    edges = np.diff(np.concatenate(([0], moving.astype(np.int8), [0])))
-    starts = np.flatnonzero(edges == 1)
-    stops = np.flatnonzero(edges == -1)
-    long = stops - starts >= _DRIVE_MIN_RUN
-    if not long.any():
-        return None
-    return int(starts[long][0]), int(stops[long][-1] - 1)
+    dt = np.diff(t)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rate = np.where(dt > 0.0, np.diff(el) / dt, 0.0)
+
+    best_score: tuple[float, int] | None = None
+    best_span: tuple[int, int] | None = None
+    for sign in (1.0, -1.0):
+        moving = np.zeros(t.size, dtype=bool)
+        moving[1:] = rate * sign >= _DRIVE_MIN_RATE_DEG_S
+        edges = np.diff(np.concatenate(([0], moving.astype(np.int8), [0])))
+        starts = np.flatnonzero(edges == 1)
+        stops = np.flatnonzero(edges == -1)
+        long = stops - starts >= _DRIVE_MIN_RUN
+        if not long.any():
+            continue
+        long_starts = starts[long]
+        long_stops = stops[long]
+        travel = float(
+            sum(
+                abs(el[stop - 1] - el[start - 1])
+                for start, stop in zip(long_starts, long_stops, strict=True)
+            )
+        )
+        n_samp = int(np.sum(long_stops - long_starts))
+        score = (travel, n_samp)
+        if best_score is None or score > best_score:
+            best_score = score
+            best_span = (int(long_starts[0]), int(long_stops[-1] - 1))
+    return best_span
 
 
 def drive_mask(ds: xr.Dataset, settle_s: float) -> xr.DataArray:
@@ -131,9 +156,10 @@ def drive_mask(ds: xr.Dataset, settle_s: float) -> xr.DataArray:
 
     Per (scan, antenna), the drive spans the first to the last run of at
     least `_DRIVE_MIN_RUN` samples whose encoder elevation rate since the
-    previous sample is at least `_DRIVE_MIN_RATE_DEG_S` in the tip
-    direction, the sign of the median rate. A lead slewing the other way
-    therefore counts as pre-drive.
+    previous sample is at least `_DRIVE_MIN_RATE_DEG_S` in the dominant tip
+    direction (the direction with the largest total elevation travel across
+    qualifying runs). A lead slewing the other way therefore counts as
+    pre-drive, and long stationary holds cannot zero out the direction.
     Samples before onset + ``settle_s`` and after the drive end are flagged.
     A (scan, antenna) with no such run and the NaN pad are never flagged.
     """

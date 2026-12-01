@@ -440,6 +440,23 @@ def test_antenna_weighted_tau_all_invalid_is_nan() -> None:
     assert np.isnan(err.values[0, 0])
 
 
+def test_antenna_weighted_tau_skips_nonpositive_and_respects_only_success() -> None:
+    ds = make_minimal_ds(n_scans=1, n_ant=3, n_spw=1, with_fit_results=True)
+    ds["tau_zenith"].values[0, :, 0] = [0.10, 0.20, 0.0]
+    ds["tau_err"].values[0, :, 0] = [0.01, 0.01, 0.001]
+    ds["fit_success"].values[0, :, 0] = [True, False, False]
+
+    # Default drops clamped tau <= 0 but retains positive poorly_identified fits.
+    tau_all, err_all = antenna_weighted_tau(ds)
+    np.testing.assert_allclose(tau_all.values[0, 0], 0.15, rtol=1e-6)
+    np.testing.assert_allclose(err_all.values[0, 0], 0.01 / np.sqrt(2.0), rtol=1e-6)
+
+    # only_success=True restricts to fit_success cells.
+    tau_ok, err_ok = antenna_weighted_tau(ds, only_success=True)
+    np.testing.assert_allclose(tau_ok.values[0, 0], 0.10, rtol=1e-6)
+    np.testing.assert_allclose(err_ok.values[0, 0], 0.01, rtol=1e-6)
+
+
 # ---------------------------------------------------------------------------
 # inverse_variance_mean
 # ---------------------------------------------------------------------------

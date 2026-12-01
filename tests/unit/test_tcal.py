@@ -339,3 +339,14 @@ def test_predicted_tsys_applies_the_joint_fit_scale() -> None:
     before = physics.predicted_tsys(ds)
     ds["tcal_fit"] = ds["tcal_fit"] * 1.2
     xr.testing.assert_allclose(physics.predicted_tsys(ds), before / 1.2)
+
+
+def test_solve_tcal_ignores_horizon_and_subhorizon_samples() -> None:
+    """Samples with z >= 89 deg (airmass blowup/negative) are excluded in Stage C."""
+    ds = _make_stage_c_ds(c_true=1.15)
+    ds["zenith_angle"].values[0, 0, 0] = 90.0
+    ds["zenith_angle"].values[0, 0, 1] = 90.5
+    solve_tcal(ds)
+    np.testing.assert_allclose(
+        ds["tcal_fit"].values[0, 0, 0] / _TCAL_REF, 1.15, rtol=1e-4
+    )

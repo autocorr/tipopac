@@ -485,3 +485,87 @@ def test_anchor_pwv_without_profile_pwv_applies_no_floor(
     got = anchor_pwv(tau, err, {0: bare}, freqs, bands=bands)
     np.testing.assert_allclose(got, expected)
     assert np.isfinite(got[1]).all()
+
+
+def test_anchor_pwv_drops_nonpositive_clamped_tau() -> None:
+    """Boundary-clamped tau_z <= 0 cells must not pull PWV low."""
+    grid = make_pwv_grid()
+    pwv_true = 6.0
+    freqs = np.linspace(27e9, 39e9, 8)
+    tau_true, _ = grid.lookup(pwv_true, freqs)
+
+    tau_z = tau_true[None, None, :].astype(np.float64).copy()
+    tau_err = np.full_like(tau_z, 8e-4)
+    # Clamped zero-opacity cells with small finite errors (as bounded Stage A produces)
+    tau_z[0, 0, :3] = 0.0
+
+    pwv, pwv_err = anchor_pwv(
+        tau_z, tau_err, {0: grid}, freqs, bands=np.full(freqs.size, "Ka")
+    )
+    np.testing.assert_allclose(pwv[0], pwv_true, atol=0.05)
+    assert np.isfinite(pwv_err[0])
+
+
+def test_attach_stage_b_masks_unsuccessful_fits() -> None:
+    """poorly_identified cells (fit_success=False) must not bias Stage B PWV."""
+    grid = make_pwv_grid()
+    pwv_true = 6.0
+    freqs = np.linspace(27e9, 39e9, 8)
+    tau_true, _ = grid.lookup(pwv_true, freqs)
+
+    tau_z = tau_true[None, None, :].astype(np.float64).copy()
+    tau_err = np.full_like(tau_z, 8e-4)
+    fit_success = np.ones_like(tau_z, dtype=bool)
+    # Cloud-flattened near-zero + clamped cells flagged poorly_identified by Stage A
+    tau_z[0, 0, :3] = [0.0005, 0.0, 0.0]
+    fit_success[0, 0, :3] = False
+
+    ds = xr.Dataset(
+        {
+            "tau_zenith": (("scan", "antenna", "spw"), tau_z),
+            "tau_err": (("scan", "antenna", "spw"), tau_err),
+            "fit_success": (("scan", "antenna", "spw"), fit_success),
+        },
+        coords={
+            "scan_time_start": (("scan",), np.array([0.0])),
+            "scan_time_end": (("scan",), np.array([600.0])),
+            "band": (("spw",), np.full(freqs.size, "Ka", dtype="U4")),
+        },
+    )
+    attach_stage_b(ds, {0: grid}, freqs, group_duration_s=None)
+    np.testing.assert_allclose(ds["pwv"].values[0, 0], pwv_true, atol=0.05)
+
+
+@pytest.mark.parametrize("mode", ["tcal_solve", "independent_tau_solve"])
+def test_attach_stage_b_preserves_shared_pwv_under_tcal_solve(mode: str) -> None:
+    """In shared-τ global modes, a single screened-out antenna must not split PWV across antennas."""
+    grid = make_pwv_grid()
+    pwv_true = 5.5
+    freqs = np.array([22e9, 33e9])
+    tau_true, _ = grid.lookup(pwv_true, freqs)
+
+    # 1 scan, 3 antennas, 2 spws: shared tau_zenith across all antennas,
+    # but ant2 failed screening on spw 0 (fit_success=False).
+    tau_z = np.broadcast_to(tau_true, (1, 3, 2)).astype(np.float64).copy()
+    tau_err = np.full_like(tau_z, 1e-3)
+    fit_success = np.ones((1, 3, 2), dtype=bool)
+    fit_success[0, 2, 0] = False
+
+    ds = xr.Dataset(
+        {
+            "tau_zenith": (("scan", "antenna", "spw"), tau_z),
+            "tau_err": (("scan", "antenna", "spw"), tau_err),
+            "fit_success": (("scan", "antenna", "spw"), fit_success),
+        },
+        coords={
+            "scan_time_start": (("scan",), np.array([0.0])),
+            "scan_time_end": (("scan",), np.array([600.0])),
+            "band": (("spw",), np.array(["K", "Ka"], dtype="U4")),
+        },
+        attrs={"mode": mode},
+    )
+    attach_stage_b(ds, {0: grid}, freqs, group_duration_s=None)
+
+    np.testing.assert_array_equal(ds["pwv"].values[0], ds["pwv"].values[0, 0])
+    np.testing.assert_array_equal(ds["pwv_err"].values[0], ds["pwv_err"].values[0, 0])
+    np.testing.assert_allclose(ds["pwv"].values[0], pwv_true, atol=0.05)

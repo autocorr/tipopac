@@ -511,9 +511,9 @@ def test_fit_tcal_solve_recovers_params() -> None:
 
 def test_fit_tcal_solve_clips_the_seed_to_the_c_bounds() -> None:
     """A screen ρ beyond ±ln 4 must not seed c outside [_C_LO, _C_HI]."""
-    ds = _make_tcal_ds(c_R=[1.0, 0.45, 1.0], c_L=[1.0, 2.0, 1.0], noise_K=0.002)
+    ds = _make_tcal_ds(c_R=[1.0, 0.45, 1.0], c_L=[1.0, 2.0, 1.0], noise_K=0.05)
     fit_dataset(ds, mode="tcal_solve", spillover_model=False)
-    assert "fit_failed" not in set(ds["fit_reason"].values.ravel())
+    assert ds["fit_success"].values.all(), ds["fit_reason"].values
     assert np.all(np.isfinite(ds["tau_zenith"].values))
 
 
@@ -761,3 +761,200 @@ def test_jac_tcal_tau_column_uses_twmt_minus_tcmb() -> None:
     # Ratio of τ-column with/without the CMB term is exactly (Twmt−Tcmb)/Twmt.
     ratio = tau_col(Twmt, Tcmb) / tau_col(Twmt, 0.0)
     np.testing.assert_allclose(ratio, (Twmt - Tcmb) / Twmt, rtol=1e-12)
+
+
+# ---------------------------------------------------------------------------
+# Phase 1.3 regressions: convergence, global high_chi2, bounds, horizon ZA
+# ---------------------------------------------------------------------------
+
+
+def test_screen_antenna_nonconverged_returns_fit_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """least_squares returning res.success=False must fail the cell."""
+    from scipy.optimize import OptimizeResult
+
+    def _nonconverged(*args: object, **kwargs: object) -> OptimizeResult:
+        return OptimizeResult(
+            x=np.array([50.0, 48.0, 0.0, 0.04]),
+            fun=np.zeros(20),
+            jac=np.ones((20, 4)),
+            success=False,
+            status=0,
+            message="max_nfev exceeded",
+        )
+
+    monkeypatch.setattr(fit, "least_squares", _nonconverged)
+    ds = _make_tip_ds()
+    fit_dataset(ds, mode="tau_per_antenna", spillover_model=False)
+    assert not bool(ds["fit_success"].values[0, 0, 0])
+    assert ds["fit_reason"].values[0, 0, 0] == "fit_failed"
+
+
+def test_fit_global_nonconverged_and_high_chi2_propagate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Global solve checks res.success and reduced_chi2 > _REDUCED_CHI2_MAX."""
+    from scipy.optimize import OptimizeResult
+
+    real_lsq = fit.least_squares
+
+    # 1. Global solve refuses to converge -> fit_failed
+    def _fail_global(fun, *args, **kwargs):
+        if fun is fit._residuals_tcal:
+            return OptimizeResult(
+                x=np.asarray(args[0], dtype=float),
+                fun=np.zeros(20),
+                jac=np.ones((20, len(args[0]))),
+                success=False,
+                status=0,
+            )
+        return real_lsq(fun, *args, **kwargs)
+
+    monkeypatch.setattr(fit, "least_squares", _fail_global)
+    ds_fail = _make_tcal_ds(noise_K=0.002)
+    fit_dataset(ds_fail, mode="tcal_solve", spillover_model=False)
+    assert not ds_fail["fit_success"].values.any()
+    assert set(ds_fail["fit_reason"].values.ravel()) == {"fit_failed"}
+
+    # 2. Global solve converges with reduced_chi2 > 5 -> high_chi2 (not fit_failed)
+    def _bad_chi2_global(fun, *args, **kwargs):
+        res = real_lsq(fun, *args, **kwargs)
+        if fun is fit._residuals_tcal:
+            res.fun = np.full_like(res.fun, 10.0)
+        return res
+
+    monkeypatch.setattr(fit, "least_squares", _bad_chi2_global)
+    ds_hi = _make_tcal_ds(noise_K=0.002)
+    fit_dataset(ds_hi, mode="tcal_solve", spillover_model=False)
+    assert not ds_hi["fit_success"].values.any()
+    assert set(ds_hi["fit_reason"].values.ravel()) == {"high_chi2"}
+
+
+def test_railed_rho_with_low_chi2_fails_the_cell() -> None:
+    """A pol ratio just past ln(8) that rails with χ²_ν ≤ 5 must still return fit_failed."""
+    # exp(2.15) > 8.0, close enough that soft_l1 residuals stay under reduced_chi2 <= 5
+    ds = _make_tip_ds(c_R=1.0, c_L=float(np.exp(2.15)), noise_K=0.5)
+    fit_dataset(ds, mode="tau_per_antenna", spillover_model=False)
+    assert ds["fit_reason"].values[0, 0, 0] == "fit_failed"
+    assert not bool(ds["fit_success"].values[0, 0, 0])
+    assert np.isnan(ds["rho"].values[0, 0, 0])
+
+
+def test_global_worker_excludes_flat_za_antenna() -> None:
+    """A flat-ZA antenna in tcal_solve must not enter the global solve."""
+    ds = _make_tcal_ds(noise_K=0.002)
+    # Antenna 2 sits at constant zenith angle and constant Tsys (zero leverage)
+    ds["zenith_angle"].values[0, 2, :] = 45.0
+    ds["switched_sum"].values[0, 2, 0, :, :] = ds["switched_sum"].values[0, 2, 0, :, :1]
+    fit_dataset(ds, mode="tcal_solve", spillover_model=False)
+    assert bool(ds["fit_success"].values[0, 0, 0])
+    assert bool(ds["fit_success"].values[0, 1, 0])
+    assert not bool(ds["fit_success"].values[0, 2, 0])
+    assert ds["fit_reason"].values[0, 2, 0] == "poorly_identified"
+
+
+def test_valid_samples_and_fit_exclude_horizon_and_subhorizon_za() -> None:
+    """Samples with z >= 89 deg or z < 0 are excluded from valid_samples and Stage A."""
+    from tipopac.fit import valid_samples
+
+    z = np.array([30.0, 89.0, 90.0, 90.5, -1.0, np.nan])
+    tsys = np.full(z.size, 60.0)
+    sigma = np.full(z.size, 0.5)
+    flag = np.zeros(z.size, dtype=np.uint8)
+    keep = valid_samples(tsys, tsys, sigma, sigma, flag, flag, z=z)
+    np.testing.assert_array_equal(keep, [True, False, False, False, False, False])
+
+    ds = _make_tip_ds(noise_K=0.1)
+    ds["zenith_angle"].values[0, 0, 0] = 90.0
+    ds["zenith_angle"].values[0, 0, 1] = 90.5
+    fit_dataset(ds, mode="tau_per_antenna", spillover_model=False)
+    assert bool(ds["fit_success"].values[0, 0, 0])
+    assert abs(float(ds["tau_zenith"].values[0, 0, 0]) - 0.04) < 0.005
+
+
+def test_trf_lower_bound_clamp_snaps_to_exact_zero_and_is_excluded() -> None:
+    """Real TRF lower-bound hits (~1e-21) snap to 0.0 and drop out of reductions and global solves."""
+    from tipopac.tables import measured_opacity_table
+
+    ds = _make_tip_ds(n_ant=2, freq_Hz=30e9, tau0=0.05, noise_K=0.3)
+    # Give ant1 a mild negative slope (-0.5 K/airmass) so TRF hits the τ >= 0 bound.
+    z = ds["zenith_angle"].values[0, 1].astype(np.float64)
+    airmass = 1.0 / np.cos(np.deg2rad(z))
+    tsys_neg = 55.0 - 0.5 * airmass
+    tcal = float(ds["tcal_ref"].values[1, 0, 0])
+    ds["switched_sum"].values[0, 1, 0, :, :] = (2.0 * tsys_neg / tcal).astype(
+        np.float32
+    )
+
+    ds_opa = ds.copy(deep=True)
+    fit_dataset(ds_opa, mode="tau_per_antenna", spillover_model=False)
+    assert ds_opa["fit_reason"].values[0, 1, 0] == "poorly_identified"
+    assert not bool(ds_opa["fit_success"].values[0, 1, 0])
+    # Exact 0.0 (not TRF interior-point ~1e-21), so antenna_weighted_tau drops it.
+    assert float(ds_opa["tau_zenith"].values[0, 1, 0]) == 0.0
+    tau_mean, _ = schema.antenna_weighted_tau(ds_opa)
+    np.testing.assert_allclose(
+        tau_mean.values[0, 0], ds_opa["tau_zenith"].values[0, 0, 0], rtol=1e-6
+    )
+    _, rows = measured_opacity_table(ds_opa)
+    assert len(rows) == 1
+    assert rows[0][4] == pytest.approx(float(ds_opa["tau_zenith"].values[0, 0, 0]))
+
+    # Under tcal_solve, the clamped negative-slope antenna is excluded from passing_idx.
+    ds_glob = ds.copy(deep=True)
+    fit_dataset(ds_glob, mode="tcal_solve", spillover_model=False)
+    assert not bool(ds_glob["fit_success"].values[0, 1, 0])
+    assert ds_glob["fit_reason"].values[0, 1, 0] == "poorly_identified"
+
+
+def test_upper_bound_tau_is_poorly_identified_in_screen_and_global(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Railed tau0 >= tau_upper - 1e-6 marks poorly_identified and is excluded from global."""
+    # Lower _TAU_HI into the unsaturated linear regime so tau0 genuinely rails at the upper bound.
+    monkeypatch.setattr(fit, "_TAU_HI", 0.05)
+    ds = _make_tip_ds(tau0=0.06, noise_K=0.5)
+    fit_dataset(ds, mode="tau_per_antenna", spillover_model=False)
+    assert ds["fit_reason"].values[0, 0, 0] == "poorly_identified"
+    assert not bool(ds["fit_success"].values[0, 0, 0])
+    assert float(ds["tau_zenith"].values[0, 0, 0]) >= fit._TAU_HI - fit._TAU_BOUND_TOL
+
+    # Global solve hitting _TAU_HI -> poorly_identified as well.
+    monkeypatch.undo()
+    real_lsq = fit.least_squares
+
+    def _railed_global(fun, *args, **kwargs):
+        res = real_lsq(fun, *args, **kwargs)
+        if fun is fit._residuals_tcal:
+            res.x = res.x.copy()
+            res.x[-1] = fit._TAU_HI - 1e-9
+        return res
+
+    monkeypatch.setattr(fit, "least_squares", _railed_global)
+    ds_g = _make_tcal_ds(noise_K=0.002)
+    fit_dataset(ds_g, mode="tcal_solve", spillover_model=False)
+    assert set(ds_g["fit_reason"].values.ravel()) == {"poorly_identified"}
+    assert not ds_g["fit_success"].values.any()
+
+
+def test_fit_global_high_chi2_preserves_screened_out_antenna_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When _fit_global fails with high_chi2, screened-out antennas keep their screen reason."""
+    real_lsq = fit.least_squares
+
+    def _bad_chi2_global(fun, *args, **kwargs):
+        res = real_lsq(fun, *args, **kwargs)
+        if fun is fit._residuals_tcal:
+            res.fun = np.full_like(res.fun, 10.0)
+        return res
+
+    monkeypatch.setattr(fit, "least_squares", _bad_chi2_global)
+    ds = _make_tcal_ds(noise_K=0.002)
+    # Flag ant2 down to 1 sample so it fails screening with too_few_samples.
+    ds["flag"].values[0, 2, 0, :, 1:] = 1
+    fit_dataset(ds, mode="tcal_solve", spillover_model=False)
+    assert ds["fit_reason"].values[0, 0, 0] == "high_chi2"
+    assert ds["fit_reason"].values[0, 1, 0] == "high_chi2"
+    assert ds["fit_reason"].values[0, 2, 0] == "too_few_samples"

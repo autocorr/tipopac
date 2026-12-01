@@ -169,8 +169,8 @@ def solve_tcal(
                 tsys_R, tsys_L = tsys[cell][0], tsys[cell][1]
                 sig_R, sig_L = sigma[cell][0], sigma[cell][1]
                 valid = valid_samples(
-                    tsys_R, tsys_L, sig_R, sig_L, flag[cell][0], flag[cell][1]
-                ) & np.isfinite(z_all)
+                    tsys_R, tsys_L, sig_R, sig_L, flag[cell][0], flag[cell][1], z=z_all
+                )
                 if int(valid.sum()) < _MIN_SAMPLES:
                     continue
 

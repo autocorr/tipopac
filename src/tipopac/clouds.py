@@ -30,8 +30,8 @@ KAQ_PWV_EXCESS_MAX_MM: float = 10.0
 
 
 def _band_tau(ds: xr.Dataset, bands: tuple[str, ...]) -> tuple[np.ndarray, np.ndarray]:
-    """Antenna-weighted ``(tau, err)`` as ``(scan, spw)``, NaN outside *bands*."""
-    tau, err = antenna_weighted_tau(ds)
+    """Antenna-weighted ``(tau, err)`` over ``fit_success`` cells, NaN outside *bands*."""
+    tau, err = antenna_weighted_tau(ds, only_success=True)
     keep = np.isin(ds["band"].values.astype(str), bands)
     return np.where(keep, tau.values, np.nan), np.where(keep, err.values, np.nan)
 

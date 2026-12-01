@@ -1362,3 +1362,34 @@ def test_summary_reports_hrrr_pwv_excess() -> None:
     assert "<th>Ka/Q PWV − HRRR [mm]</th><td>+12.0</td><td>+1.5</td>" in body
     assert "exceeds HRRR by more than 10 mm on scan(s) 1" in body
     assert "τ scatter" not in body.split('class="warn"')[1].split("</div>")[0]
+
+
+def test_tau_vs_frequency_filters_nonpositive_and_zero_rounded_values() -> None:
+    """Log y-axis layers must never receive tau <= 0 (including sub-5e-5 rounded to 0)."""
+    ds = _make_plot_ds(n_scan=1, n_ant=2, n_spw=2, with_am=True)
+    # SPW 0: ant 0 clamped to 0.0, ant 1 tiny (< 5e-5, rounds to 0.0000 at 4 digits)
+    ds["tau_zenith"].values[0, :, 0] = [0.0, 1e-5]
+    ds["fit_success"].values[0, :, 0] = False
+    # am_tau includes a 0.0 point
+    ds["am_tau"].values[0, 0] = 0.0
+
+    spec = PlotData(ds).tau_vs_frequency().build().to_dict()
+    for dataset in spec.get("datasets", {}).values():
+        for row in dataset:
+            for col in ("tau_zenith", "mean_tau", "am_tau"):
+                if col in row:
+                    assert row[col] > 0.0, f"non-positive {col}={row[col]} on log axis"
+
+
+def test_residual_rms_heatmap_ignores_unflagged_horizon_zenith_angles() -> None:
+    """Unflagged z >= 89 deg samples must not overflow predicted_tsys in the RMS heatmap."""
+    ds = _make_plot_ds(n_scan=1, n_ant=1, n_spw=1)
+    ds.attrs["mode"] = "independent_tau"
+    ds.attrs["spillover_model"] = "eta_band_poly_v3"
+    ds["zenith_angle"].values[0, 0, 0] = 90.0
+    ds["zenith_angle"].values[0, 0, 1] = 90.5
+
+    metric = PlotData(ds).residual_rms_heatmap()._metric_array()
+    val = float(metric.values[0, 0, 0])
+    assert np.isfinite(val)
+    assert val < 50.0

@@ -116,3 +116,18 @@ def test_measured_opacity_table_without_fits() -> None:
     ds = _dataset().drop_vars(["tau_zenith", "tau_err"])
     _, rows = measured_opacity_table(ds)
     assert rows == []
+
+
+def test_measured_opacity_table_excludes_clamped_zero_tau() -> None:
+    """Clamped tau_zenith <= 0 cells do not pull the mean down or emit zero rows."""
+    ds = _dataset()
+    # Scan 4, spw 6 (20 GHz): ant 1 clamped to 0.0 with small error; ant 0 stays 0.20.
+    ds["tau_zenith"].values[0, 1, 1] = 0.0
+    ds["tau_err"].values[0, 1, 1] = 0.001
+    # Scan 10, spw 5 (30 GHz): both antennas clamped to 0.0 -> row omitted.
+    ds["tau_zenith"].values[1, :, 0] = 0.0
+
+    _, rows = measured_opacity_table(ds)
+    scan4_20ghz = next(r for r in rows if r[0] == 4 and r[1] == 6)
+    assert scan4_20ghz[4] == pytest.approx(0.20, rel=1e-6)
+    assert not any(r[0] == 10 and r[1] == 5 for r in rows)

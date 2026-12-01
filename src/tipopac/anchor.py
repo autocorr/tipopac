@@ -84,8 +84,9 @@ def anchor_pwv(
     Parameters
     ----------
     tau_z, tau_err:
-        Per-(scan, ant, spw) zenith opacity and its uncertainty. NaN cells
-        (no fit / screened out) are dropped from the cost.
+        Per-(scan, ant, spw) zenith opacity and its uncertainty. Non-finite
+        cells, non-positive τ_z (e.g. lower-bound-clamped fits), and
+        non-positive σ_τ are dropped from the cost.
     grids:
         Per-scan :class:`PwvGrid`, keyed by *positional* scan index
         ``0..n_scan-1`` matching the first axis of *tau_z*. Scans missing
@@ -138,7 +139,7 @@ def anchor_pwv(
         for i_scan in scans_with_grid:
             tz = tau_z[i_scan, i_ant, :].astype(np.float64)
             te = tau_err[i_scan, i_ant, :].astype(np.float64)
-            valid = np.isfinite(tz) & np.isfinite(te) & (te > 0.0)
+            valid = np.isfinite(tz) & (tz > 0.0) & np.isfinite(te) & (te > 0.0)
             if not valid.any():
                 continue
             te_eff = np.hypot(te[valid], floor[i_scan][valid])
@@ -244,9 +245,21 @@ def attach_stage_b(
 
     # tau_zenith is fit spillover-free (the η·Bg·airmass term lives inside
     # the Stage-A model), so PWV anchors on it directly — no de-bias step.
+    # Mask unsuccessful (e.g. poorly_identified / clamped) Stage-A cells so
+    # degraded K/Ka/Q tips cannot pull PWV low. Under shared-τ global modes,
+    # collapse fit_success over antennas so all antennas see the same SPW set
+    # and keep identical shared PWV (design.md §6).
+    tau_z_in = ds["tau_zenith"]
+    tau_err_in = ds["tau_err"]
+    if "fit_success" in ds.data_vars:
+        ok = ds["fit_success"]
+        if ds.attrs.get("mode") in ("tcal_solve", "independent_tau_solve"):
+            ok = ok.any(dim="antenna")
+        tau_z_in = tau_z_in.where(ok)
+        tau_err_in = tau_err_in.where(ok)
     pwv, pwv_err = anchor_pwv_grouped(
-        ds["tau_zenith"].values,
-        ds["tau_err"].values,
+        tau_z_in.values,
+        tau_err_in.values,
         grids,
         freqs_Hz,
         groups,

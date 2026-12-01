@@ -198,3 +198,44 @@ def test_drive_counts_a_reverse_lead_as_pre_drive() -> None:
     mask = _drive(za)
     assert mask[:9].all()
     assert not mask[9:].any()
+
+
+def test_drive_flags_long_hold_over_half_the_scan() -> None:
+    """A stationary hold covering >= 50% of the scan must not zero out median(rate)."""
+    # 6 s lead + 30 s ramp + 40 s hold -> 45 of 75 intervals have rate == 0.
+    za = _lead_ramp(n_lead=6, n_ramp=30, n_hold=40)
+    mask = _drive(za, settle_s=3.0)
+    assert mask[:9].all()
+    assert not mask[9:36].any()
+    assert mask[36:].all()
+
+
+def test_drive_reverse_pre_slew_plus_drifting_hold_keeps_real_tip() -> None:
+    """Reverse pre-slew + tiny positive-drift hold must not invert the tip direction."""
+    # Pre-slew up (+0.5 deg/s in el => -0.5 deg/s in za) for 6 s,
+    # real tip down (-0.4 deg/s in el => +0.4 deg/s in za) for 25 s,
+    # hold for 22 s with tiny +1e-4 deg/s el drift (-1e-4 deg/s in za).
+    pre = 30.0 - 0.5 * np.arange(7, dtype=np.float64)  # indices 0..6
+    tip = pre[-1] + 0.4 * np.arange(1, 26, dtype=np.float64)  # indices 7..31
+    hold = tip[-1] - 1e-4 * np.arange(1, 23, dtype=np.float64)  # indices 32..53
+    za = np.concatenate([pre, tip, hold])
+
+    mask = _drive(za, settle_s=3.0)
+    assert mask[:10].all()
+    assert not mask[10:32].any()
+    assert mask[32:].all()
+
+
+def test_drive_handles_duplicate_timestamps_without_warning() -> None:
+    """Duplicate timestamps (dt == 0) must not raise divide-by-zero warnings."""
+    import warnings
+
+    za = _lead_ramp(n_lead=6, n_ramp=30)
+    ds = _ds(za, np.full(za.size, 5.0))
+    # Duplicate one lead timestamp so dt == 0.
+    ds["time_utc"].values[0, 2] = ds["time_utc"].values[0, 1]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        mask = drive_mask(ds, 3.0).values[0, 0]
+    assert mask[:9].all()
+    assert not mask[9:].any()

@@ -32,7 +32,7 @@ from tipopac.compression import (
     fit_compression,
 )
 from tipopac.defaults import DEFAULT_COMPRESSION_FIX, DEFAULT_SPILLOVER_MODEL
-from tipopac.physics import T_CMB, k2nt, mean_radiating_T
+from tipopac.physics import T_CMB, ZENITH_MAX_DEG, k2nt, mean_radiating_T
 from tipopac.schema import surface_T_mean
 from tipopac.spillover import ETA_MODEL_NAME, eta_bands_json, spillover_tsys
 
@@ -44,6 +44,8 @@ _MIN_SAMPLES: int = 3  # minimum unflagged time samples
 _C_LO: float = 0.5  # Tcal correction multiplier lower bound (physical prior)
 _C_HI: float = 2.0  # Tcal correction multiplier upper bound (physical prior)
 _TAU_HI: float = 1.0  # zenith τ upper bound (physical prior across VLA bands)
+_TAU_BOUND_TOL: float = 1e-6  # TRF interior-point margin for τ=0 / τ_upper clamp
+_AIRMASS_SPAN_MIN: float = 1e-6  # minimum airmass spread for identifiable τ
 _RHO_MAX: float = float(np.log(8.0))
 
 _ALLOWED_MODES = ("tau_per_antenna", "tcal_solve")
@@ -225,7 +227,7 @@ def fit_dataset(
             if global_reason not in ("ok", "poorly_identified"):
                 for i_ant in range(n_ant):
                     if i_ant in passing_idx:
-                        fit_reason[i_scan, i_ant, i_spw] = "fit_failed"
+                        fit_reason[i_scan, i_ant, i_spw] = global_reason
                     else:
                         fit_reason[i_scan, i_ant, i_spw] = screen_reasons[i_ant]
                 continue
@@ -531,9 +533,15 @@ def valid_samples(
     sigma_L: np.ndarray,
     flag_R: np.ndarray,
     flag_L: np.ndarray,
+    z: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Per-sample validity mask, joint over R/L (shared by Stage A and Stage C)."""
-    return (
+    """Per-sample validity mask, joint over R/L (shared by Stage A and Stage C).
+
+    When *z* (zenith angle in degrees) is supplied, horizon and sub-horizon
+    samples (``z < 0`` or ``z >= ZENITH_MAX_DEG``) and non-finite angles are
+    excluded.
+    """
+    keep = (
         (flag_R == 0)
         & (flag_L == 0)
         & (tsys_R > 0)
@@ -547,6 +555,9 @@ def valid_samples(
         & (sigma_R > 0)
         & (sigma_L > 0)
     )
+    if z is not None:
+        keep = keep & np.isfinite(z) & (z >= 0.0) & (z < ZENITH_MAX_DEG)
+    return keep
 
 
 def _screen_antenna(
@@ -577,7 +588,7 @@ def _screen_antenna(
     on early failure.
     """
     valid = valid_samples(
-        tsys_R_all, tsys_L_all, sigma_R_all, sigma_L_all, flag_R, flag_L
+        tsys_R_all, tsys_L_all, sigma_R_all, sigma_L_all, flag_R, flag_L, z=z_all
     )
 
     if int(valid.sum()) < _MIN_SAMPLES:
@@ -670,6 +681,8 @@ def _screen_antenna(
             )
         except Exception:
             return {"reason": "fit_failed"}
+        if not res.success:
+            return {"reason": "fit_failed"}
         fit_mask = mask
         # χ² per (kept) sample, separately for R and L halves of res.fun
         chi2 = res.fun**2
@@ -703,12 +716,23 @@ def _screen_antenna(
     reduced_chi2 = float(np.sum(res.fun**2)) / dof
     if reduced_chi2 > _REDUCED_CHI2_MAX:
         return {"reason": "high_chi2"}
+    if abs(rho) >= _RHO_MAX - 1e-6:
+        return {"reason": "fit_failed"}
+
+    # SciPy's TRF interior-point solver stops strictly inside the lower bound
+    # (~1e-21..1e-17) when clamped at τ = 0; snap to exact 0.0 so downstream
+    # tau > 0 checks reliably exclude lower-bound-clamped cells.
+    if tau0 <= _TAU_BOUND_TOL:
+        tau0 = 0.0
 
     cov = _param_cov(res.jac, res.fun, 4)
     tau_err_val = _param_err(cov, -1)
+    airmass_span = float(np.ptp(1.0 / np.cos(np.deg2rad(z_c))))
     poorly_identified = (
         not np.isfinite(tau_err_val)
-        or tau0 <= 0.0
+        or tau0 <= _TAU_BOUND_TOL
+        or tau0 >= tau_upper - _TAU_BOUND_TOL
+        or airmass_span < _AIRMASS_SPAN_MIN
         or tau_err_val / max(tau0, 1e-9) > _TAU_REL_ERR_MAX
     )
     reason = "poorly_identified" if poorly_identified else "ok"
@@ -834,14 +858,21 @@ def _fit_global(screens: list[dict]) -> dict:
         )
     except Exception:
         return {"reason": "fit_failed"}
+    if not res.success:
+        return {"reason": "fit_failed"}
 
     tau0 = float(res.x[-1])
-    tau_err_val = _param_err(_param_cov(res.jac, res.fun, n_params), -1)
     dof = max(1, len(res.fun) - n_params)
     reduced_chi2 = float(np.sum(res.fun**2)) / dof
+    if reduced_chi2 > _REDUCED_CHI2_MAX:
+        return {"reason": "high_chi2"}
+    if tau0 <= _TAU_BOUND_TOL:
+        tau0 = 0.0
+    tau_err_val = _param_err(_param_cov(res.jac, res.fun, n_params), -1)
     poorly_identified = (
         not np.isfinite(tau_err_val)
-        or tau0 <= 0.0
+        or tau0 <= _TAU_BOUND_TOL
+        or tau0 >= _TAU_HI - _TAU_BOUND_TOL
         or tau_err_val / max(tau0, 1e-9) > _TAU_REL_ERR_MAX
     )
     return {
@@ -980,7 +1011,13 @@ def _global_worker(args: tuple) -> tuple:
             apply_spillover=apply_spillover,
         )
         screen_reasons.append(sc["reason"])
-        screens.append(sc if sc["reason"] in ("ok", "poorly_identified") else None)
+        admit = sc["reason"] == "ok" or (
+            sc["reason"] == "poorly_identified"
+            and np.isfinite(sc["tau_err"])
+            and _TAU_BOUND_TOL < sc["tau0"] < tau_upper - _TAU_BOUND_TOL
+            and float(np.ptp(1.0 / np.cos(np.deg2rad(sc["z_c"])))) >= _AIRMASS_SPAN_MIN
+        )
+        screens.append(sc if admit else None)
 
     passing: list[tuple[int, dict]] = [
         (i, s) for i, s in enumerate(screens) if s is not None

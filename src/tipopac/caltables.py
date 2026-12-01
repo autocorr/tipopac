@@ -310,16 +310,10 @@ def _build_opacity_rows(ds: xr.Dataset) -> list[dict[str, Any]]:
     that antenna's data outright.
 
     Only ``fit_success`` cells contribute. `measured_opacity_table` reduces the
-    same way but over every cell carrying a value, so its τ also reflects
-    ``poorly_identified`` fits; what gets applied to data stays stricter.
+    same way over all positive-τ cells (so its τ also reflects positive
+    ``poorly_identified`` fits); what gets applied to data stays stricter.
     """
-    ok = ds["fit_success"]
-    tau_mean, err_mean = antenna_weighted_tau(
-        ds.assign(
-            tau_zenith=ds["tau_zenith"].where(ok),
-            tau_err=ds["tau_err"].where(ok),
-        )
-    )
+    tau_mean, err_mean = antenna_weighted_tau(ds, only_success=True)
     tau = tau_mean.values  # (scan, spw)
     err = err_mean.values  # (scan, spw)
 
