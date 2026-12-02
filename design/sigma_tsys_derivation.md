@@ -156,10 +156,12 @@ Cov(S, D)  =  Cov(P_on + P_off, P_on − P_off)
            ≈  G² · 4 Tsys T_c / (Δν τ_int)
 ```
 
-The relative magnitude of the cross-term in σ²_Tsys vs the D-only
-term is `T_c/Tsys`, which is at most ~10% at VLA, and the cross-term
-*reduces* the variance slightly (the sign cancels with the negative
-∂Tsys/∂D). We drop it; the formula is conservative by ≤10%.
+With `∂Tsys/∂S = T_c/(2D)` and `∂Tsys/∂D = −Tsys/D`, the cross-term in
+`σ²_Tsys` is `2 (∂Tsys/∂S)(∂Tsys/∂D) Cov(S, D) = −4 Tsys²/(Δν τ_int)`.
+Its ratio to the D-only variance term (§3.4) is `−(T_c/Tsys)²` —
+strictly negative, so it *reduces* the variance slightly. In `σ_Tsys`,
+omitting it is conservative (slightly overpredicts `σ_Tsys`) by
+`½(T_c/Tsys)² ≲ 0.5%` at VLA (`Tsys/T_c ≈ 10–50`). We drop it.
 
 ### 3.4 Plugging in
 
@@ -262,7 +264,7 @@ Approximations made and their cost (all small at VLA):
 | `Tsys ≫ T_c` in `Tsys = (S/2) T_c / D`       | T_c/(2 Tsys) ~ 2–5% |
 | Same approximation in `σ_P_on`               | T_c/Tsys ~ 5–10% |
 | `Cov(P_on, P_off) = 0`                       | true to ≲1% from gain drift on > τ_int timescales |
-| `Cov(S, D)` dropped                          | conservative by ≤ T_c/Tsys ~ 5–10% |
+| `Cov(S, D)` dropped                          | conservative by ½(T_c/Tsys)² ≲ 0.5% |
 | S-side contribution dropped                  | 1/(4·(Tsys/T_c)²) ≲ 0.25% |
 | Linearization (first-order propagation)      | (σ_D/D)² · higher-order, ≲ 0.5% |
 
@@ -350,11 +352,12 @@ Reinterpretation under the corrected formula (`2` prefactor with
 `τ_int` = total interval): the absolute-scale ratio is
 `1.83 / √2 ≈ 1.29`, i.e. the convention factor accounts for most of
 the discrepancy and leaves a ~30% residual plausibly attributable to
-gain drift within τ_int, sub-second atmospheric fluctuation, and the
-dropped Cov(S, D) term — all of which add in the direction of
-underprediction. The shape diagnostics (Tsys exponent ≈ +2,
-T_c exponent ≈ −1) are unaffected by the prefactor and confirm the
-Tsys²/T_c functional form over the naive Tsys/√BT.
+gain drift within τ_int and sub-second atmospheric fluctuation (both
+of which add in the direction of underprediction; the dropped
+`Cov(S, D)` term has the opposite sign and is ≲ 0.5%, §3.3). The shape
+diagnostics (Tsys exponent ≈ +2, T_c exponent ≈ −1) are unaffected by
+the prefactor and confirm the Tsys²/T_c functional form over the naive
+Tsys/√BT.
 
 ---
 

@@ -189,15 +189,29 @@ r_i = \frac{T_{\mathrm{sys},i} - \mathrm{model}_i}{\sigma_{T_\mathrm{sys},i}}.
 $$
 
 The fit unit is one `(scan, antenna, spw)` cell and the free parameters are
-$T_{0,R}$, $T_{0,L}$, and $\tau_z$ — one opacity per antenna, with both
-polarizations sharing it. The lab Tcal is held fixed here ($c \equiv 1$);
-the **Tcal correction factor** $c$ is estimated later, in closed form at
-pinned $\tau$ (Stage C, below).
+$T_{0,R}$, $T_{0,L}$, $\rho$, and $\tau_z$ — one opacity per antenna shared
+by both polarizations, plus the inter-polarization gain-ratio parameter
+$\rho = \ln(c_L / c_R)$:
+
+$$
+T_{\mathrm{sys},p}(z) = \frac{T_{0,p} + \mathrm{pred}(z; \tau_z)}{c_p},
+\qquad c_R = e^{-\rho/2},\quad c_L = e^{+\rho/2},
+$$
+
+where
+$\mathrm{pred}(z; \tau_z) = T_\mathrm{cmb}\,e^{-\tau_z/\cos z} + T'_\mathrm{wmt}\,(1 - e^{-\tau_z/\cos z}) + T_\mathrm{spill}(z)$,
+so R multiplies by $e^{+\rho/2}$ and L divides by $e^{+\rho/2}$. Each
+polarization gets its own slope and $\tau_z$ is their geometric mean,
+preventing a per-polarization scale error from biasing $\tau_z$ toward the
+lower-$T_\mathrm{sys}$, smaller-$\sigma$ polarization. The overall **Tcal
+correction factor** $c$ is not constrained by a single tipping curve and is
+estimated later, in closed form at pinned $\tau$ (Stage C, below).
 
 The fit runs under a single set of physical bounds — no escalation ladder:
 
 $$
 T_0 \in [0, 300]\ \mathrm{K}, \qquad
+\rho \in [-\ln 8,\ \ln 8], \qquad
 \tau \in [0, 1.0].
 $$
 
@@ -205,24 +219,28 @@ Samples whose per-point $\chi^2 = ((T_\mathrm{sys}-\mathrm{model})/\sigma)^2 > 1
 (4$\sigma$) in either polarization are dropped and the fit repeated, up to
 three passes. Per-parameter uncertainties come from an SVD of the Jacobian,
 $\tilde J = U S V^\top \Rightarrow \mathrm{cov} = \sigma^2\,V S^{-2} V^\top$
-with $\sigma^2 = \sum \tilde r^2/(n-p)$; the $\tau_z$ diagonal becomes
-`tau_err`.
+with $\sigma^2 = \sum \tilde r^2/(n-p)$; the $\tau_z$ and $\rho$ diagonals
+become `tau_err` and `rho_err`.
 
 ### Quality flags
 
 Each cell gets one `fit_reason`:
 
-- **`ok`** — converged, reduced $\chi^2 \le 5$, and $\sigma_\tau/\tau < 0.5$.
+- **`ok`** — converged, reduced $\chi^2 \le 5$, $0 < \tau_z < \tau_\mathrm{upper}$
+  (outside a $10^{-6}$ bound margin), airmass span $\ge 10^{-6}$,
+  $|\rho| < \ln 8$, and $\sigma_\tau/\tau < 0.5$.
 - **`poorly_identified`** — converged, but $\sigma_\tau/\tau > 0.5$,
-  $\sigma_\tau$ is non-finite, or $\tau_z \le 0$; values are written,
-  `fit_success` is `False`. The $\tau_z \le 0$ route is where a
-  non-physical opacity lands — it is reported as unidentified rather than
-  repaired.
-- **`too_few_samples`** — fewer than 3 unflagged samples after rejection.
-- **`high_chi2`** — reduced $\chi^2 > 5$.
-- **`fit_failed`** — the optimizer raised or refused to converge, or the
-  cell had no usable $T'_\mathrm{wmt}$ (no grid value and no finite surface
-  temperature).
+  $\sigma_\tau$ is non-finite, airmass span $< 10^{-6}$, or $\tau_z$ sits
+  within $10^{-6}$ of $0$ (snapped to $0.0$) or $\tau_\mathrm{upper}$;
+  values are written, `fit_success` is `False`. The $\tau_z \le 0$ route is
+  where a non-physical opacity lands — it is reported as unidentified rather
+  than repaired.
+- **`too_few_samples`** — fewer than 3 unflagged valid samples
+  ($0 \le z < 89^\circ$) after rejection.
+- **`high_chi2`** — reduced $\chi^2 > 5$ after iterative rejection (both
+  per-antenna and global solves).
+- **`fit_failed`** — the optimizer raised, refused to converge, or railed
+  $|\rho|$ at $\ln 8$.
 
 ## Stage B — per-antenna PWV anchor
 
@@ -319,10 +337,10 @@ weighted-mean temperature come from Scott Paine's `am` radiative-transfer
 code, run through `amwrap`:
 
 1. **`fetch_atm_profile`** — the only network stage. It pulls vertical
-   temperature, humidity, and geopotential-height profiles for the
-   observation from Open-Meteo's GFS/HRRR pressure-level grid (closest
-   hourly slice per scan, 825–100 hPa, with AFGL climatology levels
-   above to 1 hPa), with retry/backoff. If the date predates the
+   temperature and relative-humidity profiles for the observation from
+   Open-Meteo's GFS/HRRR pressure-level grid (closest hourly slice per scan,
+   825–100 hPa, with AFGL climatology levels above to 1 hPa; `am` integrates
+   hydrostatic thickness internally), with retry/backoff. If the date predates the
    archive (~2021-03-23) or the request fails, it falls back deterministically
    to **AFGL climatologies** (`midlatitude_summer` / `midlatitude_winter`,
    chosen from the observation month under `"auto"`).

@@ -550,7 +550,9 @@ back to `k2nt(mean_radiating_T(T_surface))` — that path *does* apply
 `k2nt`, its input being kinetic. `T_surface` is `schema.surface_T_mean`,
 the per-scan NaN-tolerant mean of `weather_T`, shared with the spillover
 term and `physics.predicted_tsys`; a scan with no finite weather sample
-falls back to `schema.VLA_CLIMATOLOGICAL_SURFACE_T_K`, logged at WARNING.
+is warned once at `WARNING` during read (`readers/base.py`), and
+`surface_T_mean` falls back to `schema.VLA_CLIMATOLOGICAL_SURFACE_T_K`
+(logged at `DEBUG`).
 
 **Single physical bound set** (no escalation ladder):
 
