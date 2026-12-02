@@ -14,7 +14,7 @@ tipping-curve opacity / Tcal estimation). The package is `tipopac` under
 - `old_context/` — superseded design notes (`initial_design.md`,
   `independent_tau_fit.md`, `model_refactor.md`, …). Historical
   context only; `design/design.md` overrides any of these on conflict.
-- `references/ms_v2_memo_299.html` — MeasurementSet v2 spec.
+- `references/ms_v2_memo_229.html` — MeasurementSet v2 spec.
 
 ## Toolchain & commands
 

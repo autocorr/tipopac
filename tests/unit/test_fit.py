@@ -159,7 +159,7 @@ def test_fit_zero_airmass_leverage_is_poorly_identified() -> None:
 
     Replaces the legacy `dz_too_small` geometric gate with an identifiability
     signal derived from the fit covariance (σ_τ/τ > _TAU_REL_ERR_MAX). See
-    design/model_refactor.md §1.3.
+    design/design.md §5.3.
     """
     ds = _make_tip_ds(flat_za=True)
     fit_dataset(ds, mode="tau_per_antenna")

@@ -1,6 +1,6 @@
 """Unit tests for tipopac.anchor — Stage B PWV anchor + Stage A T_mean lookup.
 
-See ``design/independent_tau_fit.md`` §2 for the architecture.
+See ``design/design.md`` §6 for the Stage B atmospheric anchor architecture.
 """
 
 from __future__ import annotations

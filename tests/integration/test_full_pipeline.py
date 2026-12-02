@@ -20,7 +20,7 @@ pytestmark = pytest.mark.needs_ms
 
 
 # ---------------------------------------------------------------------------
-# Tests — independent_tau_solve (Stage A + B, design/independent_tau_fit.md)
+# Tests — independent_tau_solve (Stage A + B, design/design.md §5.3, §6)
 # ---------------------------------------------------------------------------
 
 
