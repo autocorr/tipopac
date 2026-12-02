@@ -158,3 +158,6 @@ ds["fit_reason"]             # per-cell QA label (ok, poorly_identified, ...)
 Reductions over the (NaN-padded, per-scan-local) `time` axis must respect
 the `flag` array — go through `tipopac.schema.apply_flags(ds, var)` rather
 than indexing `ds[var]` directly.
+
+See [Data model & flagging](data_model.md) for the full list of variables
+and flag bits.

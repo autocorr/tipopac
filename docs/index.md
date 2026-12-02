@@ -53,6 +53,8 @@ precipitable water vapor (PWV), and Tcal corrections.
   external `am` binary, and the optional test dataset.
 - :material-rocket-launch: **[Quickstart](quickstart.md)** — point it at an
   MS/SDM, run the pipeline, and open the weblog.
+- :material-database-outline: **[Data model &amp; flagging](data_model.md)** —
+  the dataset schema, the flag bits, and how flags are applied.
 - :material-function-variant: **[Theory &amp; method](theory.md)** — the
   tipping-curve model, the radiometer-equation noise, and the
   Stage-A/B/C fit.

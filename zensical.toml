@@ -54,6 +54,7 @@ nav = [
   { "Overview" = "index.md" },
   { "Installation" = "installation.md" },
   { "Quickstart" = "quickstart.md" },
+  { "Data model & flagging" = "data_model.md" },
   { "Theory & method" = "theory.md" },
   { "Development" = "development.md" },
   { "API reference" = "api.md" },
