@@ -16,7 +16,8 @@ frozen descriptions in `_caltable_schema` and synthesizes the subtables from
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator, Sequence
+import shutil
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -47,14 +48,68 @@ def _is_sdm(ds: xr.Dataset) -> bool:
     return ds.attrs.get("source_format") == "sdm"
 
 
+def _require_source_dir(ds: xr.Dataset) -> Path:
+    """Return ``ds.attrs['source_path']`` as an existing directory, else raise."""
+    raw = ds.attrs.get("source_path", "")
+    if not raw:
+        raise FileNotFoundError("dataset is missing attrs['source_path']")
+    source = Path(raw)
+    if not source.is_dir():
+        raise FileNotFoundError(f"source directory not found: {source}")
+    return source
+
+
+def _read_ms_antenna_names(source: Path) -> list[str]:
+    """Read the MS ``ANTENNA/NAME`` column in row order."""
+    antenna_table = source / "ANTENNA"
+    if not antenna_table.is_dir():
+        raise FileNotFoundError(f"MS ANTENNA subtable not found at {antenna_table}")
+    casatools = import_casatools()
+    tb = casatools.table()
+    try:
+        tb.open(str(antenna_table))
+        names = list(tb.getcol("NAME")) if tb.nrows() > 0 else []
+    finally:
+        tb.close()
+    return [str(n) for n in names]
+
+
+def _resolve_ant_ids(ds: xr.Dataset, source_ant_names: Iterable[Any]) -> list[int]:
+    """Map each antenna in *ds* to its row index in the source ANTENNA table."""
+    index_by_name = {str(name): idx for idx, name in enumerate(source_ant_names)}
+    ds_ants = [str(a) for a in ds.coords["antenna"].values]
+    missing = [a for a in ds_ants if a not in index_by_name]
+    if missing:
+        raise ValueError(
+            f"dataset antenna(s) {missing!r} not found in source ANTENNA table"
+        )
+    return [index_by_name[a] for a in ds_ants]
+
+
+def _remove_existing(path: Path) -> None:
+    """Remove a pre-existing caltable directory before writing a fresh one."""
+    if not path.exists():
+        return
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        raise FileExistsError(
+            f"output path already exists and is not a directory: {path}"
+        )
+
+
 def _create_table(path: Path, desc: dict[str, Any], info: dict[str, str] | None) -> Any:
     """Create an empty casacore table at *path* and return it open."""
     casatools = import_casatools()
     tb = casatools.table()
-    if not tb.create(str(path), tabledesc=desc):
-        raise RuntimeError(f"could not create table at {path}")
-    if info is not None:
-        tb.putinfo(info)
+    try:
+        if not tb.create(str(path), tabledesc=desc):
+            raise RuntimeError(f"could not create table at {path}")
+        if info is not None:
+            tb.putinfo(info)
+    except BaseException:
+        tb.close()
+        raise
     return tb
 
 
@@ -158,26 +213,32 @@ def _observation_rows(
 def _create_topac(path: Path, ds: xr.Dataset, meta: caltable_meta.CaltableMeta) -> Any:
     """Create an empty TOpac table with its five subtables and keywords."""
     tb = _create_table(path, table_desc("MAIN"), TOPAC_INFO)
-    subtables = {
-        "ANTENNA": _antenna_rows(meta),
-        "SPECTRAL_WINDOW": _spectral_window_rows(meta),
-        "FIELD": _field_rows(),
-        "OBSERVATION": _observation_rows(ds, meta),
-        "HISTORY": [],
-    }
-    for name, rows in subtables.items():
-        sub_path = path / name
-        sub = _create_table(sub_path, table_desc(name), None)
-        _put_rows(sub, rows)
-        sub.flush()
-        sub.close()
-        tb.putkeyword(name, f"Table: {sub_path}")
+    try:
+        subtables = {
+            "ANTENNA": _antenna_rows(meta),
+            "SPECTRAL_WINDOW": _spectral_window_rows(meta),
+            "FIELD": _field_rows(),
+            "OBSERVATION": _observation_rows(ds, meta),
+            "HISTORY": [],
+        }
+        for name, rows in subtables.items():
+            sub_path = path / name
+            sub = _create_table(sub_path, table_desc(name), None)
+            try:
+                _put_rows(sub, rows)
+                sub.flush()
+            finally:
+                sub.close()
+            tb.putkeyword(name, f"Table: {sub_path}")
 
-    tb.putkeyword("MSName", meta.source_name)
-    tb.putkeyword("VisCal", "TOpac")
-    tb.putkeyword("ParType", "Float")
-    tb.putkeyword("PolBasis", "unknown")
-    tb.putkeyword("CASA_Version", import_casatools().version_string())
+        tb.putkeyword("MSName", meta.source_name)
+        tb.putkeyword("VisCal", "TOpac")
+        tb.putkeyword("ParType", "Float")
+        tb.putkeyword("PolBasis", "unknown")
+        tb.putkeyword("CASA_Version", import_casatools().version_string())
+    except BaseException:
+        tb.close()
+        raise
     return tb
 
 
@@ -194,29 +255,42 @@ def write_opacity(ds: xr.Dataset, path: str | Path) -> None:
     """
     _require_vars(ds, ("tau_zenith", "tau_err", "fit_success"), "write_opacity")
 
-    source = ds.attrs["source_path"]
-    rows = _build_opacity_rows(ds)
+    source = _require_source_dir(ds)
+    out = Path(path)
 
     if _is_sdm(ds):
         meta = caltable_meta.from_sdm(source)
-        tb = _create_topac(Path(path), ds, meta)
-        _put_rows(tb, rows)
-        tb.flush()
-        tb.close()
+        ant_ids = _resolve_ant_ids(ds, meta.ant_name)
+        rows = _build_opacity_rows(ds, ant_ids=ant_ids)
+        _remove_existing(out)
+        tb = _create_topac(out, ds, meta)
+        try:
+            _put_rows(tb, rows)
+            tb.flush()
+        finally:
+            tb.close()
     else:
+        source_ants = _read_ms_antenna_names(source)
+        ant_ids = _resolve_ant_ids(ds, source_ants)
+        rows = _build_opacity_rows(ds, ant_ids=ant_ids)
+        _remove_existing(out)
         casatools = import_casatools()
         cb = casatools.calibrater()
-        cb.open(source, False, False, False)
-        cb.createcaltable(str(path), "Real", "TOpac", True)
-        cb.close()
+        try:
+            cb.open(str(source), False, False, False)
+            cb.createcaltable(str(out), "Real", "TOpac", True)
+        finally:
+            cb.close()
 
         tb = casatools.table()
-        tb.open(str(path), nomodify=False)
-        _put_rows(tb, rows)
-        tb.flush()
-        tb.close()
+        try:
+            tb.open(str(out), nomodify=False)
+            _put_rows(tb, rows)
+            tb.flush()
+        finally:
+            tb.close()
 
-    _log.info("wrote TOpac caltable (%d rows) to %s", len(rows), path)
+    _log.info("wrote TOpac caltable (%d rows) to %s", len(rows), out)
 
 
 def write_tcal(ds: xr.Dataset, path: str | Path) -> None:
@@ -232,27 +306,54 @@ def write_tcal(ds: xr.Dataset, path: str | Path) -> None:
     """
     _require_vars(ds, ("tcal_fit", "tcal_ref"), "write_tcal")
 
-    rows = _build_tcal_rows(ds)
+    source = _require_source_dir(ds)
+    out = Path(path)
 
     if _is_sdm(ds):
-        tb = _create_table(Path(path), table_desc("CALDEVICE"), None)
+        meta = caltable_meta.from_sdm(source)
+        ant_ids = _resolve_ant_ids(ds, meta.ant_name)
+        rows = _build_tcal_rows(ds, ant_ids=ant_ids)
+        _remove_existing(out)
+        tb = _create_table(out, table_desc("CALDEVICE"), None)
+        try:
+            _put_rows(tb, rows)
+            tb.flush()
+        finally:
+            tb.close()
     else:
+        caldevice = source / "CALDEVICE"
+        if not caldevice.is_dir():
+            raise FileNotFoundError(f"MS CALDEVICE subtable not found at {caldevice}")
+        source_ants = _read_ms_antenna_names(source)
+        ant_ids = _resolve_ant_ids(ds, source_ants)
+        rows = _build_tcal_rows(ds, ant_ids=ant_ids)
+        _remove_existing(out)
         casatools = import_casatools()
-        msname = ds.attrs["source_path"]
         tb = casatools.table()
-        tb.open(f"{msname}/CALDEVICE")
-        newtab = tb.copy(
-            str(path), deep=True, valuecopy=True, norows=True, returnobject=True
-        )
-        tb.close()
-        newtab.close()
-        tb.open(str(path), nomodify=False)
+        newtab: Any = None
+        try:
+            tb.open(str(caldevice))
+            newtab = tb.copy(
+                str(out), deep=True, valuecopy=True, norows=True, returnobject=True
+            )
+        finally:
+            if newtab is not None:
+                try:
+                    newtab.close()
+                finally:
+                    tb.close()
+            else:
+                tb.close()
 
-    _put_rows(tb, rows)
-    tb.flush()
-    tb.close()
+        tb = casatools.table()
+        try:
+            tb.open(str(out), nomodify=False)
+            _put_rows(tb, rows)
+            tb.flush()
+        finally:
+            tb.close()
 
-    _log.info("wrote CALDEVICE Tcal table (%d rows) to %s", len(rows), path)
+    _log.info("wrote CALDEVICE Tcal table (%d rows) to %s", len(rows), out)
 
 
 # ---------------------------------------------------------------------------
@@ -260,8 +361,11 @@ def write_tcal(ds: xr.Dataset, path: str | Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _iter_cells(ds: xr.Dataset) -> Iterator[tuple[int, int, int, int, int, float]]:
-    """Yield ``(i, scan_num, a, s, spw_id, midtime)`` over (scan, antenna, spw).
+def _iter_cells(
+    ds: xr.Dataset,
+    ant_ids: Sequence[int] | None = None,
+) -> Iterator[tuple[int, int, int, int, int, int, float]]:
+    """Yield ``(i, scan_num, a, ant_id, s, spw_id, midtime)`` over (scan, antenna, spw).
 
     CALDEVICE order — kept for v2.6 output-format parity (design.md §9.2).
     """
@@ -270,18 +374,24 @@ def _iter_cells(ds: xr.Dataset) -> Iterator[tuple[int, int, int, int, int, float
     t_start = ds.coords["scan_time_start"].values
     t_end = ds.coords["scan_time_end"].values
     n_ant = ds.sizes["antenna"]
+    resolved_ant_ids = range(n_ant) if ant_ids is None else ant_ids
+    if len(resolved_ant_ids) != n_ant:
+        raise ValueError(
+            f"ant_ids length ({len(resolved_ant_ids)}) != dataset antenna size ({n_ant})"
+        )
 
     for i, (scan_num, t0, t1) in enumerate(zip(scan_vals, t_start, t_end)):
         midtime = float((t0 + t1) / 2.0)
-        for a in range(n_ant):
+        for a, ant_id in enumerate(resolved_ant_ids):
             for s, spw_id in enumerate(spw_vals):
-                yield i, int(scan_num), a, s, int(spw_id), midtime
+                yield i, int(scan_num), a, int(ant_id), s, int(spw_id), midtime
 
 
 def _iter_opacity_cells(
     ds: xr.Dataset,
-) -> Iterator[tuple[int, int, int, int, int, float]]:
-    """Yield ``(i, scan_num, a, s, spw_id, midtime)`` over (scan, spw, antenna).
+    ant_ids: Sequence[int] | None = None,
+) -> Iterator[tuple[int, int, int, int, int, int, float]]:
+    """Yield ``(i, scan_num, a, ant_id, s, spw_id, midtime)`` over (scan, spw, antenna).
 
     spw slow, antenna fast within a scan — the ordering `gencal` produces for
     ``caltype='opac'``, where spw is the enumerated selection axis.
@@ -291,15 +401,23 @@ def _iter_opacity_cells(
     t_start = ds.coords["scan_time_start"].values
     t_end = ds.coords["scan_time_end"].values
     n_ant = ds.sizes["antenna"]
+    resolved_ant_ids = range(n_ant) if ant_ids is None else ant_ids
+    if len(resolved_ant_ids) != n_ant:
+        raise ValueError(
+            f"ant_ids length ({len(resolved_ant_ids)}) != dataset antenna size ({n_ant})"
+        )
 
     for i, (scan_num, t0, t1) in enumerate(zip(scan_vals, t_start, t_end)):
         midtime = float((t0 + t1) / 2.0)
         for s, spw_id in enumerate(spw_vals):
-            for a in range(n_ant):
-                yield i, int(scan_num), a, s, int(spw_id), midtime
+            for a, ant_id in enumerate(resolved_ant_ids):
+                yield i, int(scan_num), a, int(ant_id), s, int(spw_id), midtime
 
 
-def _build_opacity_rows(ds: xr.Dataset) -> list[dict[str, Any]]:
+def _build_opacity_rows(
+    ds: xr.Dataset,
+    ant_ids: Sequence[int] | None = None,
+) -> list[dict[str, Any]]:
     """Return one TOpac row dict per (scan, spw, antenna) in that order.
 
     ``FPARAM`` is the antenna-weighted mean τ, so every antenna in a
@@ -318,7 +436,9 @@ def _build_opacity_rows(ds: xr.Dataset) -> list[dict[str, Any]]:
     err = err_mean.values  # (scan, spw)
 
     rows: list[dict[str, Any]] = []
-    for i, scan_num, a, s, spw_id, midtime in _iter_opacity_cells(ds):
+    for i, scan_num, _a, ant_id, s, spw_id, midtime in _iter_opacity_cells(
+        ds, ant_ids=ant_ids
+    ):
         ok = bool(np.isfinite(tau[i, s]) and np.isfinite(err[i, s]))
         tau_val = float(tau[i, s]) if ok else 0.0
         err_val = float(err[i, s]) if ok else 0.0
@@ -328,7 +448,7 @@ def _build_opacity_rows(ds: xr.Dataset) -> list[dict[str, Any]]:
                 "TIME": midtime,
                 "FIELD_ID": -1,
                 "SPECTRAL_WINDOW_ID": spw_id,
-                "ANTENNA1": a,
+                "ANTENNA1": ant_id,
                 "ANTENNA2": -1,
                 "SCAN_NUMBER": scan_num,
                 "FPARAM": np.array([[tau_val]]),
@@ -340,7 +460,10 @@ def _build_opacity_rows(ds: xr.Dataset) -> list[dict[str, Any]]:
     return rows
 
 
-def _build_tcal_rows(ds: xr.Dataset) -> list[dict[str, Any]]:
+def _build_tcal_rows(
+    ds: xr.Dataset,
+    ant_ids: Sequence[int] | None = None,
+) -> list[dict[str, Any]]:
     """Return one CALDEVICE row dict per (scan, antenna, spw) in that order."""
     # tcal_fit: (scan, antenna, spw, polarization) with polarization = [R, L]
     tcal = ds["tcal_fit"].values
@@ -348,14 +471,14 @@ def _build_tcal_rows(ds: xr.Dataset) -> list[dict[str, Any]]:
     tcal = np.where(np.isfinite(tcal), tcal, ref[None, ...])
 
     rows: list[dict[str, Any]] = []
-    for i, _scan_num, a, s, spw_id, midtime in _iter_cells(ds):
+    for i, _scan_num, a, ant_id, s, spw_id, midtime in _iter_cells(ds, ant_ids=ant_ids):
         tcal_R = float(tcal[i, a, s, 0])
         tcal_L = float(tcal[i, a, s, 1])
         # Row 0: fitted noise-tube Tcal values; row 1: solar-filter slot (zeroed).
         noise_cal = np.array([[tcal_R, tcal_L], [0.0, 0.0]])
         rows.append(
             {
-                "ANTENNA_ID": a,
+                "ANTENNA_ID": ant_id,
                 "SPECTRAL_WINDOW_ID": spw_id,
                 "TIME": midtime,
                 "NUM_CAL_LOAD": 2,

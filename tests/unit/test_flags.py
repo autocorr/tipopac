@@ -938,3 +938,126 @@ def test_drive_off_sets_nothing() -> None:
     ds = apply(_drive_ds(), online=False, file=None, drive=False)
     assert not ds["flag"].values.any()
     assert "drive_settle_s" not in ds.attrs
+
+
+# ---------------------------------------------------------------------------
+# Comma-separated antenna lists and MS query handle cleanup (Phase 2.2 / 2.4)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("cmd", "expected_ant"),
+    [
+        (
+            "antenna='ea01, ea05' timerange='2021/02/01/00:00:00~2021/02/01/00:05:00'",
+            "ea01,ea05",
+        ),
+        (
+            "antenna='ea01&&*, ea05&&*' timerange='2021/02/01/00:00:00~2021/02/01/00:05:00'",
+            "ea01,ea05",
+        ),
+        (
+            "antenna=ea01,ea05 timerange='2021/02/01/00:00:00~2021/02/01/00:05:00'",
+            "ea01,ea05",
+        ),
+        (
+            "antenna='ea01, *' timerange='2021/02/01/00:00:00~2021/02/01/00:05:00'",
+            "*",
+        ),
+    ],
+)
+def test_parse_command_comma_separated_antennas(cmd: str, expected_ant: str) -> None:
+    result = _parse_command(cmd)
+    assert result is not None
+    assert result[0] == expected_ant
+
+
+def test_parse_command_unclosed_quote_returns_none() -> None:
+    cmd = "timerange='2021/02/01/00:00:00~2021/02/01/00:05:00' antenna='ea01"
+    assert _parse_command(cmd) is None
+
+
+def test_apply_interval_comma_separated_antennas() -> None:
+    ds = _make_flag_ds()
+    assert _apply_interval(ds, "ea01, ea05", "*", t_start=3.0, t_end=5.0) is None
+    flag = _flag_vals(ds)
+    assert flag[0, 0, 0, 0, 3:6].all()
+    assert flag[0, 1, 0, 0, 3:6].all()
+    assert not flag[0, :, 0, 0, :3].any()
+
+
+def test_apply_interval_partial_antenna_match_flags_present() -> None:
+    ds = _make_flag_ds()
+    assert _apply_interval(ds, "ea01,ea99", "*", t_start=3.0, t_end=5.0) is None
+    flag = _flag_vals(ds)
+    assert flag[0, 0, 0, 0, 3:6].all()
+    assert not flag[0, 1].any()
+
+
+def test_apply_user_file_comma_separated_antennas_and_all_unknown_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    ds = _make_flag_ds()
+    flag_file = tmp_path / "flags.txt"
+    flag_file.write_text(
+        "antenna='ea01, ea05' spw='7' timerange='1858/11/17/00:00:03~1858/11/17/00:00:05'\n"
+        "antenna='ea98, ea99' spw='7' timerange='1858/11/17/00:00:03~1858/11/17/00:00:05'\n"
+    )
+    with caplog.at_level(logging.WARNING, logger="tipopac.flags"):
+        apply(ds, online=False, file=flag_file, shadow=False, drive=False)
+
+    flag = _flag_vals(ds)
+    assert flag[0, 0, 1, 0, 3:6].all()
+    assert flag[0, 1, 1, 0, 3:6].all()
+    assert not flag[0, :, 0].any()
+    assert any(
+        "unknown antenna 'ea98,ea99'" in rec.getMessage() for rec in caplog.records
+    )
+
+
+def test_apply_intervals_comma_separated_antennas_skips_absent_silently() -> None:
+    ds = _make_flag_ds()
+    _apply_intervals(ds, [("ea01,ea99", 3.0, 5.0), ("ea05, ea98", 7.0, 8.0)])
+    flag = _flag_vals(ds)
+    assert flag[0, 0, 0, 0, 3:6].all()
+    assert not flag[0, 0, 0, 0, 7:9].any()
+    assert flag[0, 1, 0, 0, 7:9].all()
+    assert not flag[0, 1, 0, 0, 3:6].any()
+
+
+def test_ms_online_flags_closes_subtable_on_exception(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events: list[str] = []
+
+    class _SubTable:
+        def nrows(self) -> int:
+            return 1
+
+        def getcol(self, name: str) -> list[str]:
+            raise RuntimeError("boom reading COMMAND")
+
+        def close(self) -> None:
+            events.append("sub.close")
+
+    class _Table:
+        def open(self, path: str) -> None:
+            events.append("tb.open")
+
+        def nrows(self) -> int:
+            return 1
+
+        def query(self, tql: str) -> _SubTable:
+            return _SubTable()
+
+        def close(self) -> None:
+            events.append("tb.close")
+
+    monkeypatch.setattr(
+        flags_module, "import_casatools", lambda: SimpleNamespace(table=_Table)
+    )
+    ds = _ms_flag_ds(tmp_path)
+    with pytest.raises(RuntimeError, match="boom reading COMMAND"):
+        apply(ds, online=True, file=None, shadow=False, drive=False)
+
+    assert events == ["tb.open", "sub.close", "tb.close"]

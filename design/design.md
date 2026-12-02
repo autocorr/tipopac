@@ -153,8 +153,10 @@ Each `TippingAnalysis` method mutates `self._ds` in place:
   against §4 schema. Defaults: every DO_SKYDIP scan, only high-
   frequency receivers (`Ku, K, Ka, Q`).
 - `apply_flags(online, file, shadow, shadow_tolerance, drive,
-  drive_settle_s)` — populate
-  `ds["flag"]` (§8).
+  drive_settle_s)` — populate `ds["flag"]` (§8). Idempotent: restores
+  `ds["flag"]` to the reader baseline and clears stale
+  `shadow_tolerance_m` / `drive_settle_s` attrs before calling the
+  additive low-level `flags.apply`.
 - `fetch_atm_profile(source, afgl_climatology)` — attach atmospheric
   profile to `ds` (§7.1). Idempotent.
 - `build_atm_grids(pwv_step_mm, freq_step_Hz, n_workers)` — precompute
@@ -271,8 +273,8 @@ contract.
 | `ANTENNA.STATION` (caltable only)                         | `Station.xml`              | `station.name` via each antenna's `stationId`                        |
 | `ANTENNA.OFFSET` (caltable only)                          | `Antenna.xml`              | `offset` (`'1 3 X Y Z'`)                                             |
 | `OBSERVATION.TELESCOPE_NAME` (caltable only)              | `ExecBlock.xml`            | `telescopeName`; falls back to `attrs["observatory"]`                |
-| `WEATHER.TIME/TEMPERATURE/REL_HUMIDITY/PRESSURE`          | `Weather.xml`              | iterate rows; `Station_0` only                                      |
-| `WEATHER.TEMPERATURE_FLAG` (when present)                 | —                          | MS-only; flagged rows become NaN                                    |
+| `WEATHER.TIME/TEMPERATURE/REL_HUMIDITY/PRESSURE`          | `Weather.xml`              | iterate rows; `Station_0` only; optional fields absent in a row become NaN |
+| `WEATHER.{TEMPERATURE,PRESSURE,REL_HUMIDITY}_FLAG` (when present) | —                  | MS-only; flagged values become NaN (NaNs excluded before interpolation) |
 | scan intent `*DO_SKYDIP*`                                 | `Scan.xml`                 | `sdm['Scan'][i].scanIntent`                                         |
 | `FLAG_CMD` (online flags)                                 | `Flag.xml`                 | iterate rows; `reason`, `startTime`/`endTime` ns, `antennaId` array  |
 
@@ -821,10 +823,15 @@ dataset that already has `atm_pressure` is a no-op.
   relative humidity) on 825 → 100 hPa in 25 hPa steps, topped
   unblended with the `afgl_climatology` levels up to 1 hPa.
   The fetch covers the full observation UTC date span;
-  the closest hourly slice is selected per scan. Transient HTTP failures
+  the closest hourly slice is selected per scan (dropping any `NaN`
+  levels on that scan's hour rather than discarding a level across all
+  hours). Transient HTTP failures
   retry with backoff (default 4 attempts, waiting 5, 15 and 45 s); the
   local stitch and per-scan pick are not retried and raise on error.
-  Deterministic failure (no pressure-level data in the response —
+  When the historical archive returns no pressure-level data for a recent
+  observation (`date_end` within 2 days of UTC today, before archive
+  ingestion catches up), the fetch falls back once to `/v1/forecast`;
+  otherwise deterministic failure (no pressure-level data in the response —
   date predates the gfs_hrrr archive, ≈ 2021-03-23) bails to AFGL
   immediately without retrying.
 - **`source="afgl"`.** Skip the network call entirely.
@@ -857,7 +864,8 @@ Precomputes one `PwvGrid` per scan from the attached profile and
 stores them on `TippingAnalysis._grids[scan_id]`. Auto-calls
 `fetch_atm_profile` if `atm_pressure` is not yet on the dataset.
 Writes the `pwv_profile_source(scan,)` data var for provenance.
-`n_workers` sizes the am process pool; `None` (default) or `≤ 1`
+`n_workers` sizes the am thread pool (each worker thread holds its own
+`am` cache directory); `None` (default) or `≤ 1`
 builds the grids serially, the same convention and default Stage A uses.
 
 Scans whose am inputs match — identical profile above the surface level
@@ -963,10 +971,12 @@ True, drive_settle_s: float = 3.0)` updates `ds["flag"]` in place.
 - **User file.** Lines of the form
   `antenna='ea05' spw='7' timerange='YYYY/MM/DD/HH:MM:SS~YYYY/MM/DD/HH:MM:SS'`.
   Same field regexes as the online path, plus one for `spw`. `*`,
-  empty, or missing means "all" for the corresponding field. `spw`
-  also takes CASA lists and ranges (`'7,8'`, `'7~9'`); channel
-  selections are rejected. A line that selects no (antenna, spw) cell
-  logs a WARNING and is not counted as applied.
+  empty, or missing means "all" for the corresponding field. `antenna`
+  accepts comma-separated antenna lists (`'ea01,ea05'`, with optional
+  spaces inside quotes or baseline suffixes), matching the online path;
+  `spw` also takes CASA lists and ranges (`'7,8'`, `'7~9'`), while
+  channel selections are rejected. A line that selects no (antenna, spw)
+  cell logs a WARNING and is not counted as applied.
 - **Application.** One interval-overlap mask broadcast across
   `(scan, antenna, spw, polarization, time)` via the `time_utc`
   coord:
@@ -1000,7 +1010,13 @@ the on-disk schema (`calibrater.createcaltable` for TOpac, a `CALDEVICE`
 table copy for Tcal); SDM input creates the table from the frozen
 descriptions in `_caltable_schema.py` and synthesizes the subtables from
 `caltable_meta.from_sdm`. Either way the writers re-read the input for
-antenna and spw metadata, so `write_outputs` skips them with a warning
+antenna and spw metadata — mapping each dataset antenna name to its
+row index in the source `ANTENNA` table (`ANTENNA1` / `ANTENNA_ID`) so
+antenna-sliced datasets preserve true source antenna IDs, and raising
+`ValueError` if any dataset antenna is absent from the source. A
+pre-existing output directory is replaced only after required-variable,
+source-path, and antenna-ID validation succeeds. Because the writers
+re-read the source, `write_outputs` skips them with a warning
 when the source directory has moved; `write_caltables`, which takes
 explicit paths, still raises there.
 Both keep `casatools.calibrater` / `casatools.table` as runtime

@@ -17,7 +17,7 @@ import pytest
 import xarray as xr
 
 from tests.factories import make_fitted_dataset
-from tipopac import caltables
+from tipopac import caltables, schema
 from tipopac.api import Result, TippingAnalysis, tipopac
 from tipopac.bands import attach_selection_attrs
 
@@ -426,3 +426,89 @@ def test_fit_forwards_n_workers_to_the_auto_grid_build(
     with pytest.raises(_Stop):
         ta.fit(n_workers=5)
     assert seen == {"n_workers": 5}
+
+
+# ---------------------------------------------------------------------------
+# TippingAnalysis.apply_flags idempotency (Phase 2.2)
+# ---------------------------------------------------------------------------
+
+
+def _flaggable_ds() -> xr.Dataset:
+    """2-antenna dataset with shadow geometry (t < 6), drive hold (t < 5), and NO_DATA pad."""
+    from tipopac.shadow import _enu_basis
+
+    n_time = 20
+    t = np.arange(n_time, dtype=np.float64)
+    ref = np.array([-1601185.4, -5041977.5, 3554875.9])
+    enu = np.array([[0.0, -17.5, 0.0], [0.0, 17.5, 0.0]])
+    za = np.full((1, 2, n_time), 80.0, dtype=np.float32)
+    za[..., 5:] = 80.0 - 0.5 * np.arange(1, n_time - 4)
+    za[..., -2:] = np.nan
+    az = np.zeros((1, 2, n_time), dtype=np.float32)
+    az[..., -2:] = np.nan
+    time_utc = t[np.newaxis, :].copy()
+    time_utc[0, -2:] = np.nan
+
+    flag = np.zeros((1, 2, 1, 2, n_time), dtype=np.uint8)
+    flag[..., -2:] = schema.FlagBit.NO_DATA
+
+    return xr.Dataset(
+        data_vars={
+            "zenith_angle": (("scan", "antenna", "time"), za),
+            "azimuth": (("scan", "antenna", "time"), az),
+            "flag": (("scan", "antenna", "spw", "polarization", "time"), flag),
+        },
+        coords={
+            "scan": np.array([1], dtype=np.intp),
+            "antenna": ["ea01", "ea05"],
+            "spw": np.array([0], dtype=np.intp),
+            "polarization": list(schema.POL_VALUES),
+            "xyz": ["X", "Y", "Z"],
+            "antenna_position": (("antenna", "xyz"), ref + enu @ _enu_basis(ref)),
+            "dish_diameter": (("antenna",), np.full(2, 25.0)),
+            "time_utc": (("scan", "time"), time_utc),
+        },
+        attrs={"source_path": "/fake/test.ms", "source_format": "ms"},
+    )
+
+
+def test_apply_flags_is_idempotent_across_drive_settle_changes() -> None:
+    """Loosening drive_settle_s after a tighter run clears the stale DRIVE bits."""
+    ta = TippingAnalysis(_flaggable_ds(), Path("fake.ms"))
+
+    ta.apply_flags(online=False, shadow=False, drive=True, drive_settle_s=5.0)
+    assert ta.dataset.attrs["drive_settle_s"] == 5.0
+    assert (ta.dataset["flag"].values[0, 0, 0, 0, :10] == schema.FlagBit.DRIVE).all()
+
+    ta.apply_flags(online=False, shadow=False, drive=True, drive_settle_s=1.0)
+    flag = ta.dataset["flag"].values[0, 0, 0, 0]
+    assert ta.dataset.attrs["drive_settle_s"] == 1.0
+    assert (flag[:6] == schema.FlagBit.DRIVE).all()
+    assert not flag[6:-2].any()
+    assert (flag[-2:] == schema.FlagBit.NO_DATA).all()
+
+
+def test_apply_flags_clears_shadow_and_drive_bits_and_stale_attrs_when_disabled() -> (
+    None
+):
+    """Disabling shadow or drive removes both their bits and stale attrs."""
+    ta = TippingAnalysis(_flaggable_ds(), Path("fake.ms"))
+
+    ta.apply_flags(
+        online=False, shadow=True, shadow_tolerance=0.0, drive=True, drive_settle_s=3.0
+    )
+    assert (ta.dataset["flag"].values[0, 0, 0, 0, :5] & schema.FlagBit.SHADOW).any()
+    assert (ta.dataset["flag"].values[0, 0, 0, 0, :5] & schema.FlagBit.DRIVE).any()
+    assert ta.dataset.attrs["shadow_tolerance_m"] == 0.0
+    assert ta.dataset.attrs["drive_settle_s"] == 3.0
+
+    ta.apply_flags(online=False, shadow=False, drive=True, drive_settle_s=2.0)
+    assert not (ta.dataset["flag"].values & schema.FlagBit.SHADOW).any()
+    assert "shadow_tolerance_m" not in ta.dataset.attrs
+    assert ta.dataset.attrs["drive_settle_s"] == 2.0
+
+    ta.apply_flags(online=False, shadow=False, drive=False)
+    assert not (ta.dataset["flag"].values[..., :-2] != 0).any()
+    assert (ta.dataset["flag"].values[..., -2:] == schema.FlagBit.NO_DATA).all()
+    assert "shadow_tolerance_m" not in ta.dataset.attrs
+    assert "drive_settle_s" not in ta.dataset.attrs

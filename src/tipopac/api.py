@@ -287,8 +287,8 @@ def tipopac(
         Stage-C leverage floor on ``max(airmass) − min(airmass)``; default 0.3.
         Cells below it get NaN ``tcal_fit``/``sigma_tcal``.
     n_workers:
-        Process-pool size for both the am grid build and the Stage-A fit.
-        ``None`` or ``≤ 1`` runs both serially.
+        Worker-pool size for both the am grid build (threads) and the
+        Stage-A fit (processes). ``None`` or ``≤ 1`` runs both serially.
     output_dir:
         Directory for all on-disk outputs (created if missing). Default
         ``Path(".")`` writes into the current working directory. ``None``
@@ -368,6 +368,9 @@ class TippingAnalysis:
         self._grids: dict[int, PwvGrid] = {}
         self._fit_vars: set[Hashable] = set()
         self._fit_attrs: set[Hashable] = set()
+        self._base_flag: np.ndarray | None = (
+            ds["flag"].values.copy() if "flag" in ds.data_vars else None
+        )
 
     @classmethod
     def from_path(
@@ -399,12 +402,21 @@ class TippingAnalysis:
     ) -> None:
         """Flag samples in place, before any profile fetch or fit.
 
+        Idempotent: restores ``ds['flag']`` to the reader baseline and clears
+        stale ``shadow_tolerance_m`` / ``drive_settle_s`` attrs before
+        applying the requested flags.
+
         `online`, `file`, `shadow`, `shadow_tolerance`, `drive` and
         `drive_settle_s` select as the `flags_online`, `flags_file`,
         `flags_shadow`, `shadow_tolerance`, `flags_drive` and
         `drive_settle_s` parameters of [`tipopac`][tipopac.tipopac] do.
         """
         from tipopac import flags
+
+        if self._base_flag is not None and "flag" in self._ds.data_vars:
+            self._ds["flag"] = self._ds["flag"].copy(data=self._base_flag.copy())
+        self._ds.attrs.pop("shadow_tolerance_m", None)
+        self._ds.attrs.pop("drive_settle_s", None)
 
         self._ds = flags.apply(
             self._ds,
@@ -462,7 +474,7 @@ class TippingAnalysis:
         PwvGrid`` for every scan and writes the ``pwv_profile_source(scan,)``
         and ``pwv_model(scan,)`` data vars for provenance. The grids feed
         Stage A's ``T_mean`` and the Stage-B anchor (design.md §6).
-        ``n_workers`` sizes the am process pool; ``None`` or ``≤ 1``
+        ``n_workers`` sizes the am thread pool; ``None`` or ``≤ 1``
         builds the grids serially.
         """
         import astropy.units as u

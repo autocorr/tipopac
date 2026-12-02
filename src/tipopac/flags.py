@@ -48,7 +48,9 @@ _MJD_EPOCH = datetime(1858, 11, 17, tzinfo=timezone.utc)
 
 # Field regexes for CASA FLAG_CMD COMMAND strings and user flag-file lines.
 _TIMERANGE_RE = re.compile(r"timerange\s*=\s*'(?P<t0>[^~']+)~(?P<t1>[^']+)'")
-_ANTENNA_RE = re.compile(r"(?<![A-Za-z_])antenna\s*=\s*'?(?P<v>[^&'\s]*)")
+_ANTENNA_RE = re.compile(
+    r"(?<![A-Za-z_])antenna\s*=\s*(?:'(?P<q>[^']*)'|(?P<bad>'.*)|(?P<u>[^'\s]*))"
+)
 _SPW_ITEM_RE = re.compile(r"^(\d+)(?:~(\d+))?$")
 
 
@@ -63,20 +65,33 @@ def _ymd_to_mjd_sec(s: str) -> float:
 
 
 def _antenna_field(text: str) -> str | None:
-    """Extract the antenna name from a flag command; '*' means all antennas.
+    """Extract the antenna name or comma-separated list from a flag command.
 
-    Returns None for a malformed field — an antenna value that ran into the
-    next field — so the caller drops the command instead of widening it.
+    ``'*'`` means all antennas. Returns None for a malformed field — an
+    unclosed quote or an antenna value that ran into the next field — so
+    the caller drops the command instead of widening it.
     """
     m = _ANTENNA_RE.search(text)
     if m is None:
         return "*"
-    value = m.group("v")
-    if value in ("", "-1", "*"):
-        return "*"
-    if "=" in value:
+    if m.group("bad") is not None:
         return None
-    return value
+    raw = m.group("q") if m.group("q") is not None else m.group("u")
+    if "=" in raw:
+        return None
+    if raw.strip() in ("", "-1", "*"):
+        return "*"
+    tokens: list[str] = []
+    for part in raw.split(","):
+        tok = part.split("&", 1)[0].strip()
+        if not tok:
+            continue
+        if tok in ("*", "-1"):
+            return "*"
+        tokens.append(tok)
+    if not tokens:
+        return "*"
+    return ",".join(tokens)
 
 
 def _parse_timerange(text: str) -> tuple[float, float] | None:
@@ -159,7 +174,8 @@ def _apply_interval(
 ) -> str | None:
     """OR a time-interval flag into ``ds['flag']`` for the selected (antenna, spw).
 
-    ``antenna='*'`` and ``spw='*'`` select all; *spw* also takes CASA lists
+    ``antenna='*'`` and ``spw='*'`` select all; *antenna* accepts
+    comma-separated names (``'ea01,ea05'``) and *spw* also takes CASA lists
     and ranges (``'7,8'``, ``'7~9'``). Returns why the selection matches no
     (antenna, spw) cell, or None once the flag is applied. The (scan, time)
     interval mask broadcasts over the antenna/spw/polarization dims by name.
@@ -168,9 +184,12 @@ def _apply_interval(
 
     if antenna != "*":
         ant_coord = ds["antenna"].astype(str)
-        if antenna not in ant_coord.values:
+        ant_set = set(ant_coord.values)
+        ants = [a.strip() for a in antenna.split(",") if a.strip()]
+        present = [a for a in ants if a in ant_set]
+        if not present:
             return f"unknown antenna {antenna!r}"
-        mask = mask & (ant_coord == antenna)
+        mask = mask & ant_coord.isin(present)
 
     if spw != "*":
         ids = _parse_spw_field(spw)
@@ -204,10 +223,16 @@ def _apply_intervals(
         if antenna == "*":
             acc |= hit[:, None, :]
             continue
-        a = ant_idx.get(antenna)
-        if a is None:
-            continue
-        acc[:, a, :] |= hit
+        for tok in antenna.split(","):
+            name = tok.strip()
+            if not name:
+                continue
+            if name == "*":
+                acc |= hit[:, None, :]
+                break
+            a = ant_idx.get(name)
+            if a is not None:
+                acc[:, a, :] |= hit
 
     _or_bit(ds, xr.DataArray(acc, dims=("scan", "antenna", "time")), FlagBit.ONLINE)
 
@@ -319,8 +344,10 @@ def _apply_online_flags_ms(ds: xr.Dataset, source_path: str) -> None:
             return
         exclude_tql = " and ".join(f"REASON!='{r}'" for r in sorted(_REASON_EXCLUDE))
         sub = tb.query(exclude_tql)
-        commands = list(sub.getcol("COMMAND")) if sub.nrows() > 0 else []
-        sub.close()
+        try:
+            commands = list(sub.getcol("COMMAND")) if sub.nrows() > 0 else []
+        finally:
+            sub.close()
     finally:
         tb.close()
 

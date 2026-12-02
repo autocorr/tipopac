@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pytest
 import xarray as xr
-
-from pathlib import Path
 
 from tipopac import caltable_meta, caltables
 from tipopac._casa import import_casatools
@@ -387,6 +389,327 @@ def test_check_spw_ids_rejects_a_non_sequential_table() -> None:
     """SPECTRAL_WINDOW is indexed by row position, so ids must match positions."""
     with pytest.raises(ValueError, match="row position"):
         caltable_meta._check_spw_ids(["SpectralWindow_0", "SpectralWindow_7"])
+
+
+# ---------------------------------------------------------------------------
+# Antenna-ID resolution, safe overwrite, and handle cleanup (Phase 2.4)
+# ---------------------------------------------------------------------------
+
+
+def _stub_casa_for_caltables(
+    monkeypatch: pytest.MonkeyPatch,
+    source_ants: list[str],
+    *,
+    fail_on_putcell: bool = False,
+) -> dict[str, Any]:
+    """Stub casatools.table / calibrater to record written rows and handle lifecycles."""
+    state: dict[str, Any] = {
+        "rows": {},
+        "open_handles": 0,
+        "closed_handles": 0,
+    }
+
+    class _Table:
+        def __init__(self) -> None:
+            self._path: Path | None = None
+            self._is_open = False
+            self._nrows = 0
+
+        def _mark_open(self, path: str) -> None:
+            self._path = Path(path)
+            if not self._is_open:
+                self._is_open = True
+                state["open_handles"] += 1
+
+        def open(self, path: str, nomodify: bool = True) -> None:
+            self._mark_open(path)
+            if self._path.name == "ANTENNA":
+                self._nrows = len(source_ants)
+            else:
+                self._nrows = len(state["rows"].get(str(self._path), []))
+
+        def create(self, path: str, tabledesc: dict[str, Any]) -> bool:
+            p = Path(path)
+            if p.exists():
+                raise RuntimeError(f"table already exists at {p}")
+            p.mkdir(parents=True)
+            self._mark_open(path)
+            state["rows"][str(p)] = []
+            self._nrows = 0
+            return True
+
+        def putinfo(self, info: dict[str, str]) -> None:
+            pass
+
+        def putkeyword(self, name: str, value: Any) -> None:
+            pass
+
+        def nrows(self) -> int:
+            return self._nrows
+
+        def getcol(self, name: str) -> list[str]:
+            if name == "NAME":
+                return list(source_ants)
+            raise KeyError(name)
+
+        def copy(
+            self,
+            newtablename: str,
+            deep: bool = False,
+            valuecopy: bool = False,
+            norows: bool = False,
+            returnobject: bool = False,
+        ) -> "_Table":
+            p = Path(newtablename)
+            if p.exists():
+                raise RuntimeError(f"table already exists at {p}")
+            p.mkdir(parents=True)
+            state["rows"][str(p)] = []
+            newtab = _Table()
+            newtab._mark_open(newtablename)
+            return newtab
+
+        def addrows(self, n: int) -> None:
+            assert self._path is not None
+            bucket = state["rows"].setdefault(str(self._path), [])
+            bucket.extend({} for _ in range(n))
+            self._nrows = len(bucket)
+
+        def putcell(self, col: str, rownr: int, val: Any) -> None:
+            if fail_on_putcell:
+                raise RuntimeError("boom in putcell")
+            assert self._path is not None
+            state["rows"][str(self._path)][rownr][col] = val
+
+        def flush(self) -> None:
+            pass
+
+        def close(self) -> None:
+            if self._is_open:
+                self._is_open = False
+                state["open_handles"] -= 1
+                state["closed_handles"] += 1
+
+    class _Calibrater:
+        def __init__(self) -> None:
+            self._is_open = False
+
+        def open(self, ms: str, *args: Any) -> None:
+            self._is_open = True
+            state["open_handles"] += 1
+
+        def createcaltable(self, path: str, *args: Any) -> None:
+            p = Path(path)
+            if p.exists():
+                raise RuntimeError(f"caltable already exists at {p}")
+            p.mkdir(parents=True)
+            state["rows"][str(p)] = []
+
+        def close(self) -> None:
+            if self._is_open:
+                self._is_open = False
+                state["open_handles"] -= 1
+                state["closed_handles"] += 1
+
+    monkeypatch.setattr(
+        caltables,
+        "import_casatools",
+        lambda: SimpleNamespace(
+            table=_Table,
+            calibrater=_Calibrater,
+            version_string=lambda: "6.6.0",
+        ),
+    )
+    return state
+
+
+def _make_fake_ms(tmp_path: Path, *, with_caldevice: bool = True) -> Path:
+    ms = tmp_path / "source.ms"
+    (ms / "ANTENNA").mkdir(parents=True)
+    if with_caldevice:
+        (ms / "CALDEVICE").mkdir(parents=True)
+    return ms
+
+
+def test_build_rows_respects_explicit_ant_ids() -> None:
+    ds = _make_tcalsolve_ds(n_scan=1, n_ant=3, n_spw=1)
+    # Assign distinct per-antenna tcal_fit values so positional indexing is verified.
+    ds["tcal_fit"].values[0, :, 0, 0] = [10.0, 20.0, 30.0]
+    ds["tcal_fit"].values[0, :, 0, 1] = [11.0, 21.0, 31.0]
+    sliced = ds.sel(
+        antenna=[ds.coords["antenna"].values[2], ds.coords["antenna"].values[0]]
+    )
+
+    op_rows = _build_opacity_rows(sliced, ant_ids=[2, 0])
+    assert [r["ANTENNA1"] for r in op_rows] == [2, 0]
+
+    tc_rows = _build_tcal_rows(sliced, ant_ids=[2, 0])
+    assert [r["ANTENNA_ID"] for r in tc_rows] == [2, 0]
+    np.testing.assert_allclose(tc_rows[0]["NOISE_CAL"][0], [30.0, 31.0])
+    np.testing.assert_allclose(tc_rows[1]["NOISE_CAL"][0], [10.0, 11.0])
+
+
+@pytest.mark.parametrize("fmt", ["ms", "sdm"])
+def test_write_opacity_and_tcal_preserve_source_ant_ids_for_sliced_dataset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fmt: str
+) -> None:
+    ds = _make_tcalsolve_ds(n_scan=1, n_ant=3, n_spw=1)
+    source_ants = [str(a) for a in ds.coords["antenna"].values]
+    ds["tcal_fit"].values[0, :, 0, 0] = [10.0, 20.0, 30.0]
+    ds["tcal_fit"].values[0, :, 0, 1] = [11.0, 21.0, 31.0]
+
+    if fmt == "ms":
+        src = _make_fake_ms(tmp_path)
+    else:
+        src = tmp_path / "source.sdm"
+        src.mkdir()
+        meta = dataclasses.replace(
+            _meta(n_ant=3, n_spw=2), ant_name=np.array(source_ants)
+        )
+        monkeypatch.setattr(caltable_meta, "from_sdm", lambda p: meta)
+
+    sliced = ds.sel(antenna=[source_ants[2], source_ants[0]])
+    sliced.attrs["source_format"] = fmt
+    sliced.attrs["source_path"] = str(src)
+
+    state = _stub_casa_for_caltables(monkeypatch, source_ants)
+    op_out = tmp_path / "out.opacity"
+    tc_out = tmp_path / "out.tcal"
+    write_opacity(sliced, op_out)
+    write_tcal(sliced, tc_out)
+
+    assert [r["ANTENNA1"] for r in state["rows"][str(op_out)]] == [2, 0]
+    assert [r["ANTENNA_ID"] for r in state["rows"][str(tc_out)]] == [2, 0]
+    np.testing.assert_allclose(
+        state["rows"][str(tc_out)][0]["NOISE_CAL"][0], [30.0, 31.0]
+    )
+    np.testing.assert_allclose(
+        state["rows"][str(tc_out)][1]["NOISE_CAL"][0], [10.0, 11.0]
+    )
+    assert state["open_handles"] == 0
+    assert state["closed_handles"] > 0
+
+
+@pytest.mark.parametrize("fmt", ["ms", "sdm"])
+@pytest.mark.parametrize("writer", [write_opacity, write_tcal])
+def test_writers_raise_on_unknown_antenna_without_deleting_existing_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fmt: str, writer: Any
+) -> None:
+    ds = _make_tcalsolve_ds(n_scan=1, n_ant=2, n_spw=1)
+    if fmt == "ms":
+        src = _make_fake_ms(tmp_path)
+    else:
+        src = tmp_path / "source.sdm"
+        src.mkdir()
+        monkeypatch.setattr(
+            caltable_meta,
+            "from_sdm",
+            lambda p: dataclasses.replace(
+                _meta(n_ant=1, n_spw=1), ant_name=np.array(["ea99"])
+            ),
+        )
+    ds.attrs["source_format"] = fmt
+    ds.attrs["source_path"] = str(src)
+
+    state = _stub_casa_for_caltables(monkeypatch, ["ea99"])
+
+    existing = tmp_path / "existing.cal"
+    existing.mkdir()
+    sentinel = existing / "keep.txt"
+    sentinel.write_text("preserve me")
+
+    with pytest.raises(ValueError, match="not found in source ANTENNA table"):
+        writer(ds, existing)
+
+    assert sentinel.exists(), (
+        "existing output directory must not be deleted on validation error"
+    )
+    assert state["open_handles"] == 0
+
+
+def test_writers_preserve_existing_output_on_missing_vars_or_source(
+    tmp_path: Path,
+) -> None:
+    existing = tmp_path / "existing.cal"
+    existing.mkdir()
+    sentinel = existing / "keep.txt"
+    sentinel.write_text("preserve me")
+
+    ds_unfit = _make_tip_ds(n_scan=1, n_ant=1, n_spw=1)
+    with pytest.raises(ValueError, match="tau_zenith"):
+        write_opacity(ds_unfit, existing)
+    assert sentinel.exists()
+
+    ds_missing_src = _make_tcalsolve_ds(n_scan=1, n_ant=1, n_spw=1)
+    ds_missing_src.attrs["source_path"] = str(tmp_path / "does_not_exist.ms")
+    with pytest.raises(FileNotFoundError):
+        write_tcal(ds_missing_src, existing)
+    assert sentinel.exists()
+
+    ms_no_caldev = _make_fake_ms(tmp_path, with_caldevice=False)
+    ds_missing_src.attrs["source_path"] = str(ms_no_caldev)
+    with pytest.raises(FileNotFoundError, match="CALDEVICE"):
+        write_tcal(ds_missing_src, existing)
+    assert sentinel.exists()
+
+
+@pytest.mark.parametrize("fmt", ["ms", "sdm"])
+@pytest.mark.parametrize("writer", [write_opacity, write_tcal])
+def test_writers_overwrite_existing_output_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fmt: str, writer: Any
+) -> None:
+    ds = _make_tcalsolve_ds(n_scan=1, n_ant=2, n_spw=1)
+    source_ants = [str(a) for a in ds.coords["antenna"].values]
+    if fmt == "ms":
+        src = _make_fake_ms(tmp_path)
+    else:
+        src = tmp_path / "source.sdm"
+        src.mkdir()
+        meta = dataclasses.replace(
+            _meta(n_ant=2, n_spw=1), ant_name=np.array(source_ants)
+        )
+        monkeypatch.setattr(caltable_meta, "from_sdm", lambda p: meta)
+    ds.attrs["source_format"] = fmt
+    ds.attrs["source_path"] = str(src)
+
+    state = _stub_casa_for_caltables(monkeypatch, source_ants)
+    out = tmp_path / "out.cal"
+    out.mkdir()
+    stale = out / "stale.txt"
+    stale.write_text("old")
+
+    writer(ds, out)
+    assert out.is_dir()
+    assert not stale.exists()
+    assert len(state["rows"][str(out)]) == 2
+    assert state["open_handles"] == 0
+
+
+@pytest.mark.parametrize("fmt", ["ms", "sdm"])
+@pytest.mark.parametrize("writer", [write_opacity, write_tcal])
+def test_writers_close_handles_on_write_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fmt: str, writer: Any
+) -> None:
+    ds = _make_tcalsolve_ds(n_scan=1, n_ant=2, n_spw=1)
+    source_ants = [str(a) for a in ds.coords["antenna"].values]
+    if fmt == "ms":
+        src = _make_fake_ms(tmp_path)
+    else:
+        src = tmp_path / "source.sdm"
+        src.mkdir()
+        meta = dataclasses.replace(
+            _meta(n_ant=2, n_spw=1), ant_name=np.array(source_ants)
+        )
+        monkeypatch.setattr(caltable_meta, "from_sdm", lambda p: meta)
+    ds.attrs["source_format"] = fmt
+    ds.attrs["source_path"] = str(src)
+
+    state = _stub_casa_for_caltables(monkeypatch, source_ants, fail_on_putcell=True)
+    with pytest.raises(RuntimeError, match="boom in putcell"):
+        writer(ds, tmp_path / "fail.cal")
+
+    assert state["open_handles"] == 0
+    assert state["closed_handles"] > 0
 
 
 # ---------------------------------------------------------------------------
