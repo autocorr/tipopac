@@ -497,13 +497,309 @@ def test_fetch_open_meteo_live() -> None:
         _VLA_LAT, _VLA_LON, date_str, date_str
     )
 
+    t_K = temperature.to(u.K).value
+    h_vmr = np.asarray(h2o_vmr.value)
     assert pressure.size > 0
-    assert temperature.shape == (hour_unix_s.size, pressure.size)
-    assert h2o_vmr.shape == temperature.shape
+    assert t_K.shape == (hour_unix_s.size, pressure.size)
+    assert h_vmr.shape == t_K.shape
     assert (pressure.to(u.hPa).value > 0).all()
-    assert (temperature.to(u.K).value > 0).all()
-    assert (h2o_vmr.value >= 0).all()
+    assert np.any(np.isfinite(t_K), axis=0).all()
+    assert np.any(np.isfinite(h_vmr), axis=0).all()
+    assert (t_K[np.isfinite(t_K)] > 0).all()
+    assert (h_vmr[np.isfinite(h_vmr)] >= 0).all()
     assert "endpoint" in meta
+
+
+def test_fetch_open_meteo_retains_level_with_single_hour_nan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A NaN at an unused UTC hour must not drop that pressure level globally."""
+    import astropy.units as u
+    import openmeteo_requests
+
+    from tipopac.atmosphere import (
+        _OM_PRESSURE_LEVELS,
+        _VLA_LAT,
+        _VLA_LON,
+        _fetch_open_meteo,
+    )
+
+    # Hour 0 = 2024-01-15T11:00Z (unused), Hour 1 = 2024-01-15T12:00Z (scan hour).
+    t_scan_unix = int(_mjd_s_to_unix_s(5212036800.0))
+    t_start_unix = t_scan_unix - 3600
+
+    class _FakeVar:
+        def __init__(self, arr: np.ndarray) -> None:
+            self._arr = arr
+
+        def ValuesAsNumpy(self) -> np.ndarray:
+            return self._arr
+
+    class _FakeHourly:
+        def __init__(self, vars_list: list[_FakeVar]) -> None:
+            self._vars = vars_list
+
+        def Time(self) -> int:
+            return t_start_unix
+
+        def TimeEnd(self) -> int:
+            return t_start_unix + 2 * 3600
+
+        def Interval(self) -> int:
+            return 3600
+
+        def VariablesLength(self) -> int:
+            return len(self._vars)
+
+        def Variables(self, idx: int) -> _FakeVar:
+            return self._vars[idx]
+
+    class _FakeResponse:
+        def __init__(self, hourly: _FakeHourly) -> None:
+            self._hourly = hourly
+
+        def Hourly(self) -> _FakeHourly:
+            return self._hourly
+
+    vars_list: list[_FakeVar] = []
+    for p in _OM_PRESSURE_LEVELS:
+        if p == 825:
+            # All-NaN level → must be dropped.
+            t_vals = np.array([np.nan, np.nan], dtype=np.float32)
+            rh_vals = np.array([np.nan, np.nan], dtype=np.float32)
+        elif p == 800:
+            # Partial-NaN at unused hour 0, valid at hour 1 → must be retained.
+            t_vals = np.array([np.nan, 12.0], dtype=np.float32)
+            rh_vals = np.array([np.nan, 45.0], dtype=np.float32)
+        else:
+            t_vals = np.array([-20.0 + 0.04 * p, -19.0 + 0.04 * p], dtype=np.float32)
+            rh_vals = np.array([30.0, 35.0], dtype=np.float32)
+        vars_list.append(_FakeVar(t_vals))
+        vars_list.append(_FakeVar(rh_vals))
+
+    class _FakeClient:
+        def weather_api(self, url: str, params: dict, timeout: float) -> list:
+            return [_FakeResponse(_FakeHourly(vars_list))]
+
+    monkeypatch.setattr(openmeteo_requests, "Client", _FakeClient)
+
+    pressure, temperature, h2o_vmr, hour_unix_s, _meta = _fetch_open_meteo(
+        _VLA_LAT, _VLA_LON, "2024-01-15", "2024-01-15"
+    )
+    p_hPa = pressure.to_value(u.hPa)
+    assert 825.0 not in p_hPa
+    assert 800.0 in p_hPa
+    idx_800 = int(np.where(p_hPa == 800.0)[0][0])
+    assert np.isnan(temperature.to_value(u.K)[0, idx_800])
+    assert np.isfinite(temperature.to_value(u.K)[1, idx_800])
+    assert np.isnan(h2o_vmr.value[0, idx_800])
+    assert np.isfinite(h2o_vmr.value[1, idx_800])
+
+    # End-to-end attach_profile picks hour 1 and keeps 800 hPa cleanly.
+    ds = _make_fitted_ds(n_scan=1, freqs_Hz=[22.2e9])
+    ds["weather_P"] = (
+        ds["weather_P"].dims,
+        np.full_like(ds["weather_P"].values, 80000.0),
+    )
+    attach_profile(ds, source="open-meteo")
+    assert ds.attrs["atm_profile_source"] == "open_meteo"
+    p_out = ds["atm_pressure"].values[0]
+    keep = np.isfinite(p_out)
+    np.testing.assert_allclose(p_out[keep][0], 80000.0)
+    assert np.all(np.isfinite(ds["atm_temperature"].values[0][keep]))
+    assert np.all(np.isfinite(ds["atm_h2o_vmr"].values[0][keep]))
+
+
+def test_attach_profile_drops_single_nan_level_at_scan_hour(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A single NaN level at the scan's hour is skipped while finite levels are used."""
+    import astropy.units as u
+
+    import tipopac.atmosphere as atm_mod
+
+    t_scan_unix = _mjd_s_to_unix_s(5212036800.0)
+
+    def _fake_fetch(lat, lon, date_start, date_end):
+        pressure = np.array([825.0, 800.0, 775.0, 500.0]) * u.hPa
+        # 775 hPa has NaN temperature; 825, 800, 500 hPa are finite.
+        temperature = np.array([[290.0, 285.0, np.nan, 250.0]]) * u.K
+        h2o_vmr = np.array([[1e-2, 9e-3, 8e-3, 1e-3]]) * u.dimensionless_unscaled
+        return (
+            pressure,
+            temperature,
+            h2o_vmr,
+            np.array([t_scan_unix]),
+            {"endpoint": "fake"},
+        )
+
+    monkeypatch.setattr(atm_mod, "_fetch_open_meteo", _fake_fetch)
+
+    ds = _make_fitted_ds(n_scan=1, freqs_Hz=[22.2e9])
+    ds["weather_P"] = (
+        ds["weather_P"].dims,
+        np.full_like(ds["weather_P"].values, 80000.0),
+    )
+    attach_profile(ds, source="open-meteo")
+
+    assert ds.attrs["atm_profile_source"] == "open_meteo"
+    p_Pa = ds["atm_pressure"].values[0]
+    keep = np.isfinite(p_Pa)
+    p_Pa = p_Pa[keep]
+    np.testing.assert_allclose(p_Pa[0], 80000.0)
+    assert not np.any(np.isclose(p_Pa, 77500.0))
+    assert np.any(np.isclose(p_Pa, 50000.0))
+    assert np.all(np.diff(p_Pa) < 0)
+    assert np.all(np.isfinite(ds["atm_temperature"].values[0][keep]))
+    assert np.all(np.isfinite(ds["atm_h2o_vmr"].values[0][keep]))
+
+
+def test_attach_profile_all_nan_scan_hour_falls_back_to_afgl(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """All-NaN Open-Meteo at the scan's hour falls back to AFGL, never stratosphere-only."""
+    import astropy.units as u
+
+    import tipopac.atmosphere as atm_mod
+
+    t_scan_unix = _mjd_s_to_unix_s(5212036800.0)
+
+    def _fake_fetch(lat, lon, date_start, date_end):
+        # Hour 0 (1 h earlier) is valid; Hour 1 (the scan's hour) is all-NaN.
+        pressure = np.array([800.0, 500.0]) * u.hPa
+        temperature = np.array([[280.0, 240.0], [np.nan, np.nan]]) * u.K
+        h2o_vmr = np.array([[1e-3, 1e-5], [np.nan, np.nan]]) * u.dimensionless_unscaled
+        hour_unix_s = np.array([t_scan_unix - 3600.0, t_scan_unix])
+        return pressure, temperature, h2o_vmr, hour_unix_s, {"endpoint": "fake"}
+
+    monkeypatch.setattr(atm_mod, "_fetch_open_meteo", _fake_fetch)
+
+    ds = _make_fitted_ds(n_scan=1, freqs_Hz=[22.2e9])
+    attach_profile(ds, source="open-meteo", afgl_climatology="midlatitude_winter")
+
+    assert ds.attrs["atm_profile_source"] == "afgl_midlatitude_winter"
+    assert "open_meteo_query" not in ds.attrs
+    p_Pa = ds["atm_pressure"].values[0]
+    keep = np.isfinite(p_Pa)
+    # Full AFGL clipped to scan surface (850 hPa), not stratosphere-only (<100 hPa).
+    np.testing.assert_allclose(p_Pa[keep][0], 85000.0)
+    assert np.all(np.isfinite(ds["atm_temperature"].values[0][keep]))
+    assert np.all(np.isfinite(ds["atm_h2o_vmr"].values[0][keep]))
+
+
+def test_pick_hourly_per_scan_and_clip_raises_on_all_nan_hour() -> None:
+    """Direct call to _pick_hourly_per_scan_and_clip raises _NoPressureLevelData if empty."""
+    import astropy.units as u
+
+    from tipopac.atmosphere import _NoPressureLevelData, _pick_hourly_per_scan_and_clip
+
+    t_scan_mjd_s = np.array([5212036800.0])
+    t_scan_unix = _mjd_s_to_unix_s(t_scan_mjd_s)
+    p = np.array([800.0, 500.0]) * u.hPa
+    t = np.array([[np.nan, np.nan]]) * u.K
+    h = np.array([[np.nan, np.nan]]) * u.dimensionless_unscaled
+    with pytest.raises(_NoPressureLevelData):
+        _pick_hourly_per_scan_and_clip(
+            p, t, h, t_scan_unix, t_scan_mjd_s, np.array([794.0])
+        )
+
+
+@pytest.mark.parametrize("days_ago", [1, 2])
+def test_fetch_open_meteo_recent_archive_falls_back_to_forecast(
+    monkeypatch: pytest.MonkeyPatch, days_ago: int
+) -> None:
+    """Within 2 days of UTC today, archive _NoPressureLevelData retries _OM_FORECAST_URL."""
+    import astropy.units as u
+
+    import tipopac.atmosphere as atm_mod
+    from tipopac.atmosphere import (
+        _OM_ARCHIVE_URL,
+        _OM_FORECAST_URL,
+        _VLA_LAT,
+        _VLA_LON,
+        _NoPressureLevelData,
+        _fetch_open_meteo,
+    )
+
+    called_urls: list[str] = []
+
+    def _fake_fetch_url(lat, lon, date_start, date_end, url):
+        called_urls.append(url)
+        if url == _OM_ARCHIVE_URL:
+            raise _NoPressureLevelData("archive lag")
+        return (
+            np.array([800.0, 500.0]) * u.hPa,
+            np.array([[280.0, 240.0]]) * u.K,
+            np.array([[1e-3, 1e-5]]) * u.dimensionless_unscaled,
+            np.array([0.0]),
+            {"endpoint": url},
+        )
+
+    monkeypatch.setattr(atm_mod, "_fetch_open_meteo_url", _fake_fetch_url)
+
+    date_str = (datetime.now(tz=timezone.utc) - timedelta(days=days_ago)).strftime(
+        "%Y-%m-%d"
+    )
+    _p, _t, _h, _ts, meta = _fetch_open_meteo(_VLA_LAT, _VLA_LON, date_str, date_str)
+    assert called_urls == [_OM_ARCHIVE_URL, _OM_FORECAST_URL]
+    assert meta["endpoint"] == _OM_FORECAST_URL
+
+
+@pytest.mark.parametrize("days_ago", [3, 10])
+def test_fetch_open_meteo_old_archive_does_not_retry_forecast(
+    monkeypatch: pytest.MonkeyPatch, days_ago: int
+) -> None:
+    """Dates older than 2 days do not retry _OM_FORECAST_URL on _NoPressureLevelData."""
+    import tipopac.atmosphere as atm_mod
+    from tipopac.atmosphere import (
+        _OM_ARCHIVE_URL,
+        _VLA_LAT,
+        _VLA_LON,
+        _NoPressureLevelData,
+        _fetch_open_meteo,
+    )
+
+    called_urls: list[str] = []
+
+    def _fake_fetch_url(lat, lon, date_start, date_end, url):
+        called_urls.append(url)
+        raise _NoPressureLevelData("no archive data")
+
+    monkeypatch.setattr(atm_mod, "_fetch_open_meteo_url", _fake_fetch_url)
+
+    date_str = (datetime.now(tz=timezone.utc) - timedelta(days=days_ago)).strftime(
+        "%Y-%m-%d"
+    )
+    with pytest.raises(_NoPressureLevelData):
+        _fetch_open_meteo(_VLA_LAT, _VLA_LON, date_str, date_str)
+    assert called_urls == [_OM_ARCHIVE_URL]
+
+
+def test_fetch_open_meteo_today_does_not_retry_forecast_twice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Today (UTC) already uses _OM_FORECAST_URL; _NoPressureLevelData does not retry."""
+    import tipopac.atmosphere as atm_mod
+    from tipopac.atmosphere import (
+        _OM_FORECAST_URL,
+        _VLA_LAT,
+        _VLA_LON,
+        _NoPressureLevelData,
+        _fetch_open_meteo,
+    )
+
+    called_urls: list[str] = []
+
+    def _fake_fetch_url(lat, lon, date_start, date_end, url):
+        called_urls.append(url)
+        raise _NoPressureLevelData("no forecast data")
+
+    monkeypatch.setattr(atm_mod, "_fetch_open_meteo_url", _fake_fetch_url)
+
+    today_str = datetime.now(tz=timezone.utc).strftime("%Y-%m-%d")
+    with pytest.raises(_NoPressureLevelData):
+        _fetch_open_meteo(_VLA_LAT, _VLA_LON, today_str, today_str)
+    assert called_urls == [_OM_FORECAST_URL]
 
 
 def test_om_endpoint_uses_archive_before_today() -> None:

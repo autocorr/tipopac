@@ -18,7 +18,7 @@ import json
 import logging
 import time
 import warnings
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 
 import astropy.units as u
@@ -70,6 +70,10 @@ _OM_TIMEOUT_S = 15.0
 # archive (empirical lower bound, no authoritative reference). Observations
 # starting before this are routed to AFGL without an HTTP round-trip.
 _OM_HRRR_ARCHIVE_START = "2021-03-23"
+# The historical-forecast archive can lag 1–2 days behind UTC today while
+# /v1/forecast still serves recent gfs_hrrr runs; retry once against forecast
+# on _NoPressureLevelData within this window.
+_OM_RECENT_ARCHIVE_FALLBACK_DAYS: int = 2
 
 _OM_PRESSURE_LEVELS: list[int] = list(range(825, 75, -25))
 _OM_CLOUD_MODEL = "gfs_global"
@@ -186,23 +190,36 @@ def attach_profile(
                     last_exc,
                 )
             if fetched is not None:
-                p_grid, t_grid, h_grid, hour_unix_s, open_meteo_query = fetched
-                p_grid, t_grid, h_grid = _stitch_afgl_upper(
-                    p_grid, t_grid, h_grid, afgl_climatology
-                )
-                (
-                    pressure_per_scan,
-                    temperature_per_scan,
-                    h2o_vmr_per_scan,
-                ) = _pick_hourly_per_scan_and_clip(
-                    p_grid,
-                    t_grid,
-                    h_grid,
-                    hour_unix_s,
-                    scan_starts,
-                    per_scan_surface_hPa,
-                )
-                used_source = "open_meteo"
+                p_grid, t_grid, h_grid, hour_unix_s, fetched_query = fetched
+                try:
+                    _require_finite_open_meteo_per_scan(
+                        t_grid, h_grid, hour_unix_s, scan_starts
+                    )
+                    p_grid, t_grid, h_grid = _stitch_afgl_upper(
+                        p_grid, t_grid, h_grid, afgl_climatology
+                    )
+                    (
+                        pressure_per_scan,
+                        temperature_per_scan,
+                        h2o_vmr_per_scan,
+                    ) = _pick_hourly_per_scan_and_clip(
+                        p_grid,
+                        t_grid,
+                        h_grid,
+                        hour_unix_s,
+                        scan_starts,
+                        per_scan_surface_hPa,
+                    )
+                except _NoPressureLevelData as exc:
+                    _log.warning(
+                        "open-meteo has no finite upper-air levels for one or "
+                        "more scan hours (%s); falling back to AFGL %r",
+                        exc,
+                        afgl_climatology,
+                    )
+                else:
+                    open_meteo_query = fetched_query
+                    used_source = "open_meteo"
 
     if used_source is None:
         (
@@ -284,6 +301,29 @@ def _attach_cloud_cover(
     ds.attrs["cloud_cover_query"] = json.dumps(meta, default=str)
 
 
+def _require_finite_open_meteo_per_scan(
+    t_grid: u.Quantity,
+    h_grid: u.Quantity,
+    hour_unix_s: np.ndarray,
+    scan_starts_mjd_s: np.ndarray,
+) -> None:
+    """Verify every scan's selected hour has ≥ 1 finite (T, H₂O) Open-Meteo level.
+
+    Must run *before* :func:`_stitch_afgl_upper` so an all-NaN Open-Meteo hour
+    cannot silently survive as a stratosphere-only AFGL-topped profile.
+    """
+    hour_idx = _nearest_hour_idx(hour_unix_s, scan_starts_mjd_s)
+    t_K = t_grid.to(u.K).value
+    h_vmr = np.asarray(h_grid.value)
+    for scan_i, h_i in enumerate(hour_idx):
+        finite = np.isfinite(t_K[h_i]) & np.isfinite(h_vmr[h_i])
+        if not np.any(finite):
+            raise _NoPressureLevelData(
+                f"no finite open-meteo pressure levels for scan index {scan_i} "
+                f"(hour index {int(h_i)})"
+            )
+
+
 def _pick_hourly_per_scan_and_clip(
     p_grid: u.Quantity,
     t_grid: u.Quantity,
@@ -296,13 +336,16 @@ def _pick_hourly_per_scan_and_clip(
 
     ``p_grid`` is (n_level,); ``t_grid``, ``h_grid`` are (n_hour, n_level).
     ``surface_pressures_hPa`` is (n_scan,) of finite floats (NaN already
-    resolved by the caller). Returns three per-scan arrays NaN-padded at the
-    trailing edge to a common ``n_level'`` (= max clipped length); index 0 is
-    each scan's own surface, increasing index moves up in altitude.
+    resolved by the caller). Levels that are NaN at a scan's chosen hour are
+    dropped before clipping; raises :class:`_NoPressureLevelData` if no finite
+    levels remain. Returns three per-scan arrays NaN-padded at the trailing
+    edge to a common ``n_level'`` (= max clipped length); index 0 is each
+    scan's own surface, increasing index moves up in altitude.
     """
     hour_idx = _nearest_hour_idx(hour_unix_s, scan_starts_mjd_s)
 
     n_scan = hour_idx.size
+    p_hPa = p_grid.to(u.hPa).value
     t_K = t_grid.to(u.K).value  # (n_hour, n_level)
     h_vmr = np.asarray(h_grid.value)  # (n_hour, n_level)
 
@@ -310,17 +353,24 @@ def _pick_hourly_per_scan_and_clip(
     t_rows: list[np.ndarray] = []
     h_rows: list[np.ndarray] = []
     for i in range(n_scan):
+        h_i = int(hour_idx[i])
+        finite = np.isfinite(p_hPa) & np.isfinite(t_K[h_i]) & np.isfinite(h_vmr[h_i])
+        if not np.any(finite):
+            raise _NoPressureLevelData(
+                f"no finite pressure levels for scan index {i} (hour index {h_i})"
+            )
+        p_valid = p_hPa[finite] * u.hPa
+        t_valid = t_K[h_i, finite] * u.K
+        h_valid = h_vmr[h_i, finite] * u.dimensionless_unscaled
         p_q_i = float(surface_pressures_hPa[i]) * u.hPa
-        t_full = t_K[hour_idx[i]] * u.K
-        h_full = h_vmr[hour_idx[i]] * u.dimensionless_unscaled
         p_rows.append(
-            _clip_or_fallback(p_grid, p_grid, p_q_i, "pressure").to(u.Pa).value
+            _clip_or_fallback(p_valid, p_valid, p_q_i, "pressure").to(u.Pa).value
         )
         t_rows.append(
-            _clip_or_fallback(t_full, p_grid, p_q_i, "temperature").to(u.K).value
+            _clip_or_fallback(t_valid, p_valid, p_q_i, "temperature").to(u.K).value
         )
         h_rows.append(
-            np.asarray(_clip_or_fallback(h_full, p_grid, p_q_i, "h2o_vmr").value)
+            np.asarray(_clip_or_fallback(h_valid, p_valid, p_q_i, "h2o_vmr").value)
         )
 
     return (
@@ -414,7 +464,8 @@ def _fetch_open_meteo(
         meteo omits levels below the station surface (e.g. 1000 hPa at
         the VLA's ~2115 m altitude).
     temperature : Quantity, shape (n_hour, n_level)
-        Hourly temperature profiles (K).
+        Hourly temperature profiles (K). Individual hours may be NaN when a
+        level is partially populated; per-scan picking filters them.
     h2o_vmr : Quantity, shape (n_hour, n_level)
         Hourly H₂O volume mixing ratio (dimensionless).
     hour_unix_s : ndarray, shape (n_hour,)
@@ -424,11 +475,41 @@ def _fetch_open_meteo(
         ``(lat, lon, date_start, date_end, endpoint, model)`` — provenance
         recorded on the dataset.
 
+    If the historical-forecast archive returns no upper-air data for a recent
+    observation (``date_end`` within ``_OM_RECENT_ARCHIVE_FALLBACK_DAYS`` of
+    UTC today), retries once against ``_OM_FORECAST_URL`` before raising.
     Raises on HTTP error / timeout (caller falls back to AFGL).
     """
-    import openmeteo_requests
-
     url = _om_endpoint(date_end)
+    try:
+        return _fetch_open_meteo_url(lat, lon, date_start, date_end, url)
+    except _NoPressureLevelData:
+        today_utc = datetime.now(tz=timezone.utc).date()
+        if (
+            url == _OM_ARCHIVE_URL
+            and (today_utc - date.fromisoformat(date_end)).days
+            <= _OM_RECENT_ARCHIVE_FALLBACK_DAYS
+        ):
+            _log.info(
+                "open-meteo archive has no upper-air data yet for recent date "
+                "%s; retrying against forecast endpoint",
+                date_end,
+            )
+            return _fetch_open_meteo_url(
+                lat, lon, date_start, date_end, _OM_FORECAST_URL
+            )
+        raise
+
+
+def _fetch_open_meteo_url(
+    lat: float,
+    lon: float,
+    date_start: str,
+    date_end: str,
+    url: str,
+) -> tuple[u.Quantity, u.Quantity, u.Quantity, np.ndarray, dict]:
+    """Fetch the hourly vertical-profile grid from a specific open-meteo *url*."""
+    import openmeteo_requests
 
     # The SDK's `var.PressureLevel()` returns 0 for every variable in the
     # response (at least with the current openmeteo_sdk wire format), so we
@@ -474,8 +555,9 @@ def _fetch_open_meteo(
     )
     n_hour = hour_unix_s.size
 
-    # Collect per-level arrays of shape (n_hour,). Levels are filtered to
-    # those that returned all-finite data across the full hourly window.
+    # Collect per-level arrays of shape (n_hour,). Retain any level with at
+    # least one finite hour; per-scan filtering drops individual NaN hours
+    # when picking each scan's hourly slice.
     temp_by_level: dict[int, np.ndarray] = {}
     rh_by_level: dict[int, np.ndarray] = {}
     for i, (p_level, vname) in enumerate(hourly_pairs):
@@ -486,7 +568,7 @@ def _fetch_open_meteo(
         if vals.size < n_hour:
             continue
         vals = vals[:n_hour]
-        if not np.all(np.isfinite(vals)):
+        if not np.any(np.isfinite(vals)):
             continue
         if vname == "temperature":
             temp_by_level[p_level] = vals.astype(np.float64)
@@ -494,7 +576,11 @@ def _fetch_open_meteo(
             rh_by_level[p_level] = vals.astype(np.float64)
 
     valid_levels = [
-        p for p in _OM_PRESSURE_LEVELS if p in temp_by_level and p in rh_by_level
+        p
+        for p in _OM_PRESSURE_LEVELS
+        if p in temp_by_level
+        and p in rh_by_level
+        and np.any(np.isfinite(temp_by_level[p]) & np.isfinite(rh_by_level[p]))
     ]
     if not valid_levels:
         raise _NoPressureLevelData(

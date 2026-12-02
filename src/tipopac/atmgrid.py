@@ -3,7 +3,7 @@
 For each scan, the atmospheric profile (pressure, temperature, H₂O VMR) is
 fixed; the single free atmospheric DOF is PWV. ``PwvGrid`` precomputes
 ``τ_z(ν, PWV)`` and ``Tb_z(ν, PWV)`` over a regular PWV axis by running am
-many times in a process pool — one am call per grid point, never
+many times in a thread pool — one am call per grid point, never
 ``parallel=True``, per-worker ``cache_dir`` to avoid am-cache contention.
 
 The fitter consumes the grid via :meth:`PwvGrid.lookup` (τ_z, T_mean)
@@ -17,9 +17,10 @@ from __future__ import annotations
 
 import logging
 import math
-import multiprocessing as mp
 import os
+import queue
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -217,65 +218,77 @@ def _am_model(
 
 
 # ---------------------------------------------------------------------------
-# Pool worker — module-level so it pickles cleanly.
+# Serial & thread-pool dispatch
 # ---------------------------------------------------------------------------
 
 
-_WORKER_STATE: dict = {}
+@dataclass(frozen=True)
+class _RunSpec:
+    """Immutable per-grid am model inputs shared across worker threads."""
+
+    pressure_Pa: np.ndarray
+    temperature_K: np.ndarray
+    h2o_vmr: np.ndarray
+    freq_min_Hz: float
+    freq_max_Hz: float
+    freq_step_Hz: float
 
 
-def _worker_init(
-    pressure_Pa: np.ndarray,
-    temperature_K: np.ndarray,
-    h2o_vmr: np.ndarray,
-    freq_min_Hz: float,
-    freq_max_Hz: float,
-    freq_step_Hz: float,
-    base_cache_dir: str,
-) -> None:
-    """Pool initializer: stash the model kwargs (as raw arrays) + per-worker
-    cache_dir. The astropy unit attachment happens inside the worker to keep
-    pickle payloads small."""
-    _WORKER_STATE.clear()
-    cache_dir = Path(base_cache_dir) / f"w{os.getpid()}"
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    _WORKER_STATE.update(
-        pressure_Pa=pressure_Pa,
-        temperature_K=temperature_K,
-        h2o_vmr=h2o_vmr,
-        freq_min_Hz=freq_min_Hz,
-        freq_max_Hz=freq_max_Hz,
-        freq_step_Hz=freq_step_Hz,
-        cache_dir=str(cache_dir),
-    )
-
-
-def _worker_run(pwv_mm: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Pool task: run am on the profile at the given PWV and return
-    ``(freq_Hz, tau, tb)`` as plain ndarrays."""
-    s = _WORKER_STATE
+def _run_one(
+    pwv_mm: float, spec: _RunSpec, cache_dir: str
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Run am on *spec* at *pwv_mm* and return ``(freq_Hz, tau, tb)``."""
     m = _am_model(
-        s["pressure_Pa"],
-        s["temperature_K"],
-        s["h2o_vmr"],
-        s["freq_min_Hz"],
-        s["freq_max_Hz"],
-        s["freq_step_Hz"],
+        spec.pressure_Pa,
+        spec.temperature_K,
+        spec.h2o_vmr,
+        spec.freq_min_Hz,
+        spec.freq_max_Hz,
+        spec.freq_step_Hz,
         target_pwv_mm=float(pwv_mm),
     )
-    df = m.run(parallel=False, cache_dir=s["cache_dir"])
+    df = m.run(parallel=False, cache_dir=cache_dir)
     freqs_Hz = df["frequency"].values * 1e9  # GHz → Hz
     tau = df["opacity"].values.astype(np.float64)
     tb = df["brightness_temperature"].values.astype(np.float64)
     return freqs_Hz, tau, tb
 
 
-def _run_serial(pwv_axis: np.ndarray, init_kwargs: dict) -> list[tuple]:
-    """Sequential equivalent — used when n_workers ≤ 1 or for small grids."""
-    _worker_init(**init_kwargs)
-    out = [_worker_run(p) for p in pwv_axis]
-    _WORKER_STATE.clear()
-    return out
+def _run_serial(
+    pwv_axis: np.ndarray, spec: _RunSpec, base_cache_dir: str
+) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Sequential equivalent — used when n_workers ≤ 1 or for single-point grids."""
+    cache_dir = Path(base_cache_dir) / "w0"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_str = str(cache_dir)
+    return [_run_one(float(p), spec, cache_str) for p in pwv_axis]
+
+
+def _run_parallel(
+    pwv_axis: np.ndarray, spec: _RunSpec, base_cache_dir: str, n_workers: int
+) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Run am across a thread pool with one reusable ``cache_dir`` per worker."""
+    from amwrap import driver as _am_driver
+
+    # amwrap.driver._probe() lazily populates module globals without a lock on
+    # first call; probe once on the main thread before spawning worker threads.
+    _am_driver.get_executable(parallel=False)
+
+    cache_pool: queue.Queue[str] = queue.Queue()
+    for idx in range(n_workers):
+        cache_dir = Path(base_cache_dir) / f"w{idx}"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        cache_pool.put(str(cache_dir))
+
+    def _task(pwv_mm: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        cache_dir = cache_pool.get()
+        try:
+            return _run_one(float(pwv_mm), spec, cache_dir)
+        finally:
+            cache_pool.put(cache_dir)
+
+    with ThreadPoolExecutor(max_workers=n_workers) as pool:
+        return list(pool.map(_task, pwv_axis.tolist()))
 
 
 # ---------------------------------------------------------------------------
@@ -313,8 +326,8 @@ def build_pwv_grid(
     freq_step_Hz:
         am output frequency step. 100 MHz keeps each run ~25 ms warm.
     n_workers:
-        Process-pool size, capped at ``cpu_count``. ``None`` or ``≤ 1``
-        runs serially in the calling process.
+        Thread-pool size, capped at ``cpu_count``. ``None`` or ``≤ 1``
+        runs serially in the calling thread.
 
     Notes
     -----
@@ -327,7 +340,7 @@ def build_pwv_grid(
     p_Pa = pressure.to(u.Pa).value.astype(np.float64)
     t_K = temperature.to(u.K).value.astype(np.float64)
     vmr = np.asarray(getattr(h2o_vmr, "value", h2o_vmr), dtype=np.float64)
-    init_kwargs = dict(
+    spec = _RunSpec(
         pressure_Pa=p_Pa,
         temperature_K=t_K,
         h2o_vmr=vmr,
@@ -348,24 +361,13 @@ def build_pwv_grid(
     n_eff = 1 if n_workers is None else min(n_workers, cpu)
     n_eff = max(1, min(n_eff, n_grid))
 
-    if n_eff == 1:
-        with tempfile.TemporaryDirectory(
-            prefix="tipopac_amcache_", dir=_DEFAULT_CACHE_BASE
-        ) as tmp:
-            init_kwargs_t = {**init_kwargs, "base_cache_dir": tmp}
-            results = _run_serial(pwv_axis, init_kwargs_t)
-    else:
-        with tempfile.TemporaryDirectory(
-            prefix="tipopac_amcache_", dir=_DEFAULT_CACHE_BASE
-        ) as tmp:
-            init_kwargs_t = {**init_kwargs, "base_cache_dir": tmp}
-            ctx = mp.get_context("fork")
-            with ctx.Pool(
-                processes=n_eff,
-                initializer=_worker_init,
-                initargs=tuple(init_kwargs_t.values()),
-            ) as pool:
-                results = pool.map(_worker_run, pwv_axis.tolist(), chunksize=1)
+    with tempfile.TemporaryDirectory(
+        prefix="tipopac_amcache_", dir=_DEFAULT_CACHE_BASE
+    ) as tmp:
+        if n_eff == 1:
+            results = _run_serial(pwv_axis, spec, tmp)
+        else:
+            results = _run_parallel(pwv_axis, spec, tmp, n_eff)
 
     freq_ref = results[0][0]
     if not all(np.array_equal(r[0], freq_ref) for r in results):
