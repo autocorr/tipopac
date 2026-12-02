@@ -498,7 +498,12 @@ def test_inverse_variance_mean_sequential_equals_joint(zeroed: bool) -> None:
 
     step, step_err = inverse_variance_mean(values, err, dim="antenna")
     sequential, sequential_err = inverse_variance_mean(step, step_err, dim="spw")
-    weight = np.where(err.values > 0.0, 1.0 / err.values**2, 0.0)
+    weight = np.divide(
+        1.0,
+        err.values**2,
+        out=np.zeros_like(err.values),
+        where=err.values > 0.0,
+    )
     np.testing.assert_allclose(
         sequential.values, (values.values * weight).sum() / weight.sum(), rtol=1e-12
     )

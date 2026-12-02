@@ -40,10 +40,11 @@ def _make_synth_ds(
     rng = np.random.default_rng(rng_seed)
     T_surf = 280.0
     Twmt = float(physics.k2nt(physics.mean_radiating_T(T_surf), freq_Hz))
+    Tcmb = float(physics.k2nt(physics.T_CMB, freq_Hz))
     z = np.linspace(*za_range, n_time)
 
-    tsys_R_clean = physics.tsys_model(z, T0_R, tau0, Twmt)
-    tsys_L_clean = physics.tsys_model(z, T0_L, tau0, Twmt)
+    tsys_R_clean = physics.tsys_model(z, T0_R, tau0, Twmt, Tcmb=Tcmb)
+    tsys_L_clean = physics.tsys_model(z, T0_L, tau0, Twmt, Tcmb=Tcmb)
     tsys_R = tsys_R_clean + rng.normal(0.0, noise_K, n_time)
     tsys_L = tsys_L_clean + rng.normal(0.0, noise_K, n_time)
 
@@ -51,7 +52,7 @@ def _make_synth_ds(
     bandwidth_Hz = 2e9
     Tsys_typ = float(np.mean((tsys_R_clean + tsys_L_clean) / 2.0))
     sigma_eff = max(float(noise_K), 0.01)
-    expo_s = 2.0 * Tsys_typ**4 / (tcal**2 * sigma_eff**2 * bandwidth_Hz)
+    expo_s = 4.0 * Tsys_typ**4 / (tcal**2 * sigma_eff**2 * bandwidth_Hz)
 
     n_scan = 1
     n_spw = 1
@@ -143,7 +144,12 @@ def test_legacy_low_dz_still_recovers_at_vla_snr(
     check does not over-reject.
     """
     ds = _make_synth_ds(za_range=za_range, noise_K=0.05)
-    fit_dataset(ds, mode="tau_per_antenna")
+    fit_dataset(
+        ds,
+        mode="tau_per_antenna",
+        spillover_model=False,
+        compression_fix=False,
+    )
     reason = str(ds["fit_reason"].values[0, 0, 0])
     assert bool(ds["fit_success"].values[0, 0, 0]), (
         f"{label}: fit_success should be True, reason={reason}"
@@ -157,7 +163,12 @@ def test_flat_za_triggers_poorly_identified() -> None:
     Tsys value; σ_τ/τ blows up. Replaces the legacy `dz > 10°` hard gate.
     """
     ds = _make_synth_ds(za_range=(45.0, 45.0), noise_K=0.05)
-    fit_dataset(ds, mode="tau_per_antenna")
+    fit_dataset(
+        ds,
+        mode="tau_per_antenna",
+        spillover_model=False,
+        compression_fix=False,
+    )
     reason = str(ds["fit_reason"].values[0, 0, 0])
     assert not bool(ds["fit_success"].values[0, 0, 0]), (
         f"flat-ZA: fit_success should be False, got reason={reason}"
@@ -180,7 +191,12 @@ def test_very_high_noise_triggers_poorly_identified() -> None:
         noise_K=30.0,
         rng_seed=11,
     )
-    fit_dataset(ds, mode="tau_per_antenna")
+    fit_dataset(
+        ds,
+        mode="tau_per_antenna",
+        spillover_model=False,
+        compression_fix=False,
+    )
     reason = str(ds["fit_reason"].values[0, 0, 0])
     assert reason in ("poorly_identified", "high_chi2"), (
         f"high-noise: expected poorly_identified or high_chi2, got {reason}"
@@ -191,7 +207,12 @@ def test_very_high_noise_triggers_poorly_identified() -> None:
 def test_healthy_leverage_succeeds() -> None:
     """Sanity: a well-conditioned tipping scan succeeds with ok reason."""
     ds = _make_synth_ds(za_range=(30.0, 70.0), noise_K=0.05)
-    fit_dataset(ds, mode="tau_per_antenna")
+    fit_dataset(
+        ds,
+        mode="tau_per_antenna",
+        spillover_model=False,
+        compression_fix=False,
+    )
     assert bool(ds["fit_success"].values[0, 0, 0]), str(
         ds["fit_reason"].values[0, 0, 0]
     )

@@ -740,7 +740,7 @@ def test_sdm_flag_xml_unknown_antenna_skipped(
     assert "Dropped 1 of 1" in caplog.text
 
 
-def test_apply_preserves_existing_flags() -> None:
+def test_apply_preserves_existing_flags(tmp_path: Path) -> None:
     """apply() ORs new flags in; pre-existing flags are not cleared."""
     ds = _make_flag_ds(n_time=11)
     # Pre-set a flag at time index 0
@@ -757,7 +757,7 @@ def test_apply_preserves_existing_flags() -> None:
     time_utc = np.arange(11, dtype=np.float64) + base
     ds["time_utc"].values[:] = time_utc
 
-    flag_file_path = Path("/tmp/_tipopac_test_flags.txt")
+    flag_file_path = tmp_path / "flags.txt"
     t_start_str = mjd_sec_to_ymd(base + 5.0)
     t_end_str = mjd_sec_to_ymd(base + 7.0)
     flag_file_path.write_text(

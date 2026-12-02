@@ -222,7 +222,7 @@ def make_fitted_dataset(
     tcal_fit = np.full((n_scan, n_ant, n_spw, 2), tcal_ref_val, dtype=np.float32)
     fit_success_arr = np.full((n_scan, n_ant, n_spw), success, dtype=bool)
     fit_reason = np.full(
-        (n_scan, n_ant, n_spw), "ok" if success else "dz_too_small", dtype=object
+        (n_scan, n_ant, n_spw), "ok" if success else "poorly_identified", dtype=object
     )
 
     freqs = np.linspace(freq_Hz, freq_Hz * 1.05, n_spw, dtype=np.float64)
