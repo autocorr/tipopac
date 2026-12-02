@@ -32,7 +32,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from tipopac.anchor import pwv_at_bound
+from tipopac.anchor import pwv_at_bound, pwv_grid_bounds
 from tipopac.compression import applied_beta
 from tipopac.physics import ZENITH_MAX_DEG, predicted_tsys
 from tipopac.schema import (
@@ -113,9 +113,14 @@ def _save_one(build: Callable[[], Plot | _HtmlPage], path: Path) -> None:
         _log.exception("plot failed, skipping: %s", path.name)
 
 
-def _pwv_bound_note(pwv: np.ndarray) -> str:
+def _pwv_bound_note(pwv: np.ndarray, ds: xr.Dataset | None = None) -> str:
     """`` (N at search bound)`` when any antenna's PWV sits at a search bound."""
-    n = int(pwv_at_bound(pwv).sum())
+    if ds is not None:
+        lo, hi, step = pwv_grid_bounds(ds)
+        at_bound = pwv_at_bound(pwv, pwv_min_mm=lo, pwv_max_mm=hi, pwv_step_mm=step)
+    else:
+        at_bound = pwv_at_bound(pwv)
+    n = int(at_bound.sum())
     return f" ({n} at search bound)" if n else ""
 
 
@@ -568,13 +573,13 @@ class ElevationCurve(Plot):
             dropna=["Tsys", "zenith_angle"],
             keep=["polarization", "zenith_angle", "Tsys", "time_utc"],
         )
-        valid_za = df["zenith_angle"].to_numpy(dtype=np.float64)
-        valid_za = valid_za[
-            np.isfinite(valid_za) & (valid_za >= 0.0) & (valid_za < ZENITH_MAX_DEG)
-        ]
-        if valid_za.size > 0:
-            z_min = float(valid_za.min())
-            z_max = float(valid_za.max())
+        za_vals = df["zenith_angle"].to_numpy(dtype=np.float64)
+        df = df[
+            np.isfinite(za_vals) & (za_vals >= 0.0) & (za_vals < ZENITH_MAX_DEG)
+        ].copy()
+        if not df.empty:
+            z_min = float(df["zenith_angle"].min())
+            z_max = float(df["zenith_angle"].max())
             pad = max(1.0, 0.05 * (z_max - z_min))
             z_lo = max(0.0, z_min - pad)
             z_hi = min(ZENITH_MAX_DEG - 0.1, z_max + pad)
@@ -1341,7 +1346,7 @@ class Summary(_HtmlPage):
             if "pwv_err" in self.ds.data_vars
             else np.nan
         )
-        note = _pwv_bound_note(self.ds["pwv"].values)
+        note = _pwv_bound_note(self.ds["pwv"].values, self.ds)
         if not np.isfinite(err):
             return f"{pwv:.2f} mm{note}"
         return f"{pwv:.2f} ± {err:.2f} mm{note}"
@@ -1536,13 +1541,11 @@ class Summary(_HtmlPage):
             if "tau_resid_frac" in ds.data_vars
             else missing
         )
-        from tipopac.atmgrid import DEFAULT_PWV_MAX_MM
+        _, pwv_max, _ = pwv_grid_bounds(ds)
 
         pwv = (
             [
-                f"≥ {DEFAULT_PWV_MAX_MM:.0f}"
-                if v >= DEFAULT_PWV_MAX_MM - 0.01
-                else self._fmt(v, ".1f")
+                f"≥ {pwv_max:g}" if v >= pwv_max - 0.01 else self._fmt(v, ".1f")
                 for v in ds["pwv_kaq"].values
             ]
             if "pwv_kaq" in ds.data_vars
@@ -1665,7 +1668,7 @@ class RunSummary(Summary):
             if "pwv_err" in self.ds.data_vars
             else np.nan
         )
-        note = _pwv_bound_note(self.ds["pwv"].isel(group=group).values)
+        note = _pwv_bound_note(self.ds["pwv"].isel(group=group).values, self.ds)
         text = f"{pwv:.2f}" if not np.isfinite(err) else f"{pwv:.2f} ± {err:.2f}"
         return text + note
 

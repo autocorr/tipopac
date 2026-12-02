@@ -192,31 +192,83 @@ def attach_profile(
             if fetched is not None:
                 p_grid, t_grid, h_grid, hour_unix_s, fetched_query = fetched
                 try:
-                    _require_finite_open_meteo_per_scan(
-                        t_grid, h_grid, hour_unix_s, scan_starts
-                    )
-                    p_grid, t_grid, h_grid = _stitch_afgl_upper(
-                        p_grid, t_grid, h_grid, afgl_climatology
-                    )
                     (
                         pressure_per_scan,
                         temperature_per_scan,
                         h2o_vmr_per_scan,
-                    ) = _pick_hourly_per_scan_and_clip(
+                    ) = _process_open_meteo_grid(
                         p_grid,
                         t_grid,
                         h_grid,
                         hour_unix_s,
                         scan_starts,
                         per_scan_surface_hPa,
-                    )
-                except _NoPressureLevelData as exc:
-                    _log.warning(
-                        "open-meteo has no finite upper-air levels for one or "
-                        "more scan hours (%s); falling back to AFGL %r",
-                        exc,
                         afgl_climatology,
                     )
+                except _NoPressureLevelData as exc:
+                    if _is_recent_archive(fetched_query.get("endpoint"), date_end):
+                        _log.info(
+                            "open-meteo archive has no finite upper-air levels "
+                            "for one or more scan hours on recent date %s (%s); "
+                            "retrying against forecast endpoint",
+                            date_end,
+                            exc,
+                        )
+                        try:
+                            fetched_fc = _fetch_open_meteo_url(
+                                _VLA_LAT,
+                                _VLA_LON,
+                                date_start,
+                                date_end,
+                                _OM_FORECAST_URL,
+                            )
+                        except Exception as fc_exc:
+                            _log.warning(
+                                "open-meteo forecast fallback failed (%s); "
+                                "falling back to AFGL %r",
+                                fc_exc,
+                                afgl_climatology,
+                            )
+                        else:
+                            (
+                                p_fc,
+                                t_fc,
+                                h_fc,
+                                hour_fc,
+                                fetched_query_fc,
+                            ) = fetched_fc
+                            try:
+                                (
+                                    pressure_per_scan,
+                                    temperature_per_scan,
+                                    h2o_vmr_per_scan,
+                                ) = _process_open_meteo_grid(
+                                    p_fc,
+                                    t_fc,
+                                    h_fc,
+                                    hour_fc,
+                                    scan_starts,
+                                    per_scan_surface_hPa,
+                                    afgl_climatology,
+                                )
+                            except _NoPressureLevelData as fc_exc:
+                                _log.warning(
+                                    "open-meteo forecast fallback also has no "
+                                    "finite upper-air levels for one or more "
+                                    "scan hours (%s); falling back to AFGL %r",
+                                    fc_exc,
+                                    afgl_climatology,
+                                )
+                            else:
+                                open_meteo_query = fetched_query_fc
+                                used_source = "open_meteo"
+                    else:
+                        _log.warning(
+                            "open-meteo has no finite upper-air levels for one or "
+                            "more scan hours (%s); falling back to AFGL %r",
+                            exc,
+                            afgl_climatology,
+                        )
                 else:
                     open_meteo_query = fetched_query
                     used_source = "open_meteo"
@@ -296,9 +348,57 @@ def _attach_cloud_cover(
         _log.warning("GFS cloud-cover fetch failed; no cloud_cover written: %s", exc)
         return
     idx = _nearest_hour_idx(hour_unix_s, scan_starts_mjd_s)
+    scan_cover = cover[idx]
+    if not np.all(np.isfinite(scan_cover)) and _is_recent_archive(
+        meta.get("endpoint"), date_end
+    ):
+        _log.info(
+            "GFS archive cloud-cover has NaN at one or more scan hours for "
+            "recent date %s; retrying against forecast endpoint",
+            date_end,
+        )
+        try:
+            fc_hour_unix_s, fc_cover, fc_meta = _fetch_cloud_cover_url(
+                _VLA_LAT, _VLA_LON, date_start, date_end, _OM_FORECAST_URL
+            )
+        except Exception as exc:
+            _log.warning(
+                "GFS cloud-cover forecast fallback failed (%s); keeping archive data",
+                exc,
+            )
+        else:
+            fc_idx = _nearest_hour_idx(fc_hour_unix_s, scan_starts_mjd_s)
+            fc_scan_cover = fc_cover[fc_idx]
+            if np.isfinite(fc_scan_cover).sum() > np.isfinite(scan_cover).sum():
+                scan_cover = fc_scan_cover
+                meta = fc_meta
     ds.coords["cloud_layer"] = list(CLOUD_LAYERS)
-    ds["cloud_cover"] = (("scan", "cloud_layer"), cover[idx].astype(np.float32))
+    ds["cloud_cover"] = (("scan", "cloud_layer"), scan_cover.astype(np.float32))
     ds.attrs["cloud_cover_query"] = json.dumps(meta, default=str)
+
+
+def _process_open_meteo_grid(
+    p_grid: u.Quantity,
+    t_grid: u.Quantity,
+    h_grid: u.Quantity,
+    hour_unix_s: np.ndarray,
+    scan_starts: np.ndarray,
+    per_scan_surface_hPa: np.ndarray,
+    afgl_climatology: str,
+) -> tuple[u.Quantity, u.Quantity, u.Quantity]:
+    """Validate per-scan finiteness, stitch AFGL upper levels, and clip per scan."""
+    _require_finite_open_meteo_per_scan(t_grid, h_grid, hour_unix_s, scan_starts)
+    p_grid, t_grid, h_grid = _stitch_afgl_upper(
+        p_grid, t_grid, h_grid, afgl_climatology
+    )
+    return _pick_hourly_per_scan_and_clip(
+        p_grid,
+        t_grid,
+        h_grid,
+        hour_unix_s,
+        scan_starts,
+        per_scan_surface_hPa,
+    )
 
 
 def _require_finite_open_meteo_per_scan(
@@ -449,6 +549,16 @@ def _pick_climatology_for_date(obs_time_mjd_s: float) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _is_recent_archive(url: str | None, date_end: str) -> bool:
+    """True if *url* is the archive endpoint and *date_end* is within the lag window."""
+    if url != _OM_ARCHIVE_URL:
+        return False
+    today_utc = datetime.now(tz=timezone.utc).date()
+    return (
+        today_utc - date.fromisoformat(date_end)
+    ).days <= _OM_RECENT_ARCHIVE_FALLBACK_DAYS
+
+
 def _fetch_open_meteo(
     lat: float,
     lon: float,
@@ -484,12 +594,7 @@ def _fetch_open_meteo(
     try:
         return _fetch_open_meteo_url(lat, lon, date_start, date_end, url)
     except _NoPressureLevelData:
-        today_utc = datetime.now(tz=timezone.utc).date()
-        if (
-            url == _OM_ARCHIVE_URL
-            and (today_utc - date.fromisoformat(date_end)).days
-            <= _OM_RECENT_ARCHIVE_FALLBACK_DAYS
-        ):
+        if _is_recent_archive(url, date_end):
             _log.info(
                 "open-meteo archive has no upper-air data yet for recent date "
                 "%s; retrying against forecast endpoint",
@@ -620,10 +725,45 @@ def _om_endpoint(date_end: str) -> str:
 def _fetch_cloud_cover(
     lat: float, lon: float, date_start: str, date_end: str
 ) -> tuple[np.ndarray, np.ndarray, dict]:
-    """Fetch hourly GFS cloud cover as ``(hour_unix_s, cover(n_hour, 4), meta)``."""
+    """Fetch hourly GFS cloud cover as ``(hour_unix_s, cover(n_hour, 4), meta)``.
+
+    If the historical-forecast archive fails or returns no finite data for a
+    recent observation (``date_end`` within ``_OM_RECENT_ARCHIVE_FALLBACK_DAYS``
+    of UTC today), retries once against ``_OM_FORECAST_URL``.
+    """
+    url = _om_endpoint(date_end)
+    try:
+        hour_unix_s, cover, meta = _fetch_cloud_cover_url(
+            lat, lon, date_start, date_end, url
+        )
+    except Exception as exc:
+        if _is_recent_archive(url, date_end):
+            _log.info(
+                "GFS archive cloud-cover fetch failed for recent date %s "
+                "(%s); retrying against forecast endpoint",
+                date_end,
+                exc,
+            )
+            return _fetch_cloud_cover_url(
+                lat, lon, date_start, date_end, _OM_FORECAST_URL
+            )
+        raise
+    if not np.any(np.isfinite(cover)) and _is_recent_archive(url, date_end):
+        _log.info(
+            "GFS archive cloud-cover has no finite data yet for recent date "
+            "%s; retrying against forecast endpoint",
+            date_end,
+        )
+        return _fetch_cloud_cover_url(lat, lon, date_start, date_end, _OM_FORECAST_URL)
+    return hour_unix_s, cover, meta
+
+
+def _fetch_cloud_cover_url(
+    lat: float, lon: float, date_start: str, date_end: str, url: str
+) -> tuple[np.ndarray, np.ndarray, dict]:
+    """Fetch hourly GFS cloud cover from a specific open-meteo *url*."""
     import openmeteo_requests
 
-    url = _om_endpoint(date_end)
     names = [
         "cloud_cover" if k == "total" else f"cloud_cover_{k}" for k in CLOUD_LAYERS
     ]

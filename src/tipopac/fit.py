@@ -235,9 +235,11 @@ def fit_dataset(
             tau0 = global_result["tau0"]
             tau_err_val = global_result["tau_err"]
 
-            # tau_zenith broadcasts equal across ALL antennas (schema §4)
+            # tau_zenith broadcasts equal across ALL antennas (design.md §4.1);
+            # tau_err is written only on passing antennas so screened-out
+            # antennas cannot contribute weight or mark an all-failed slice valid.
             tau_zenith[i_scan, :, i_spw] = tau0
-            tau_err[i_scan, :, i_spw] = tau_err_val
+            tau_err[i_scan, passing_idx, i_spw] = tau_err_val
 
             for i_ant in range(n_ant):
                 if i_ant in passing_idx:

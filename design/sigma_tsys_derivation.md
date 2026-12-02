@@ -30,42 +30,46 @@ tube is keyed ON and OFF at f_W ≈ 10 Hz, and the correlator accumulates
 two sums per (antenna, spw, polarization):
 
 ```
-P_off = G · Tsys                        ← mean digital power, tube OFF
-P_on  = G · (Tsys + T_c)                ← mean digital power, tube ON
+P_off = G · T_sys,off                           ← mean digital power, tube OFF
+P_on  = G · (T_sys,off + T_c)                   ← mean digital power, tube ON
 
-S  = P_on + P_off  =  G · (2 Tsys + T_c)        ← MS column SWITCHED_SUM
+S  = P_on + P_off  =  G · (2 T_sys,off + T_c)   ← MS column SWITCHED_SUM
 D  = P_on − P_off  =  G · T_c                   ← MS column SWITCHED_DIFF
 ```
 
 Symbols:
 
-| symbol  | meaning                                                              |
-| ------- | -------------------------------------------------------------------- |
-| `G`     | receiver chain gain (counts/K). Unknown, drifts slowly.              |
-| `Tsys`  | system temperature (K). What we want.                                |
-| `T_c`   | noise-tube equivalent input temperature (K). Known from CALDEVICE.   |
-| `Δν`    | bandwidth (Hz). Per-spw `bandwidth` coord.                           |
-| `τ_int` | total ON+OFF Walsh integration time (s). Per-sample `exposure_time`. |
+| symbol      | meaning                                                              |
+| ----------- | -------------------------------------------------------------------- |
+| `G`         | receiver chain gain (counts/K). Unknown, drifts slowly.              |
+| `T_sys,off` | diode-off system temperature (K).                                    |
+| `Tsys`      | cycle-mean system temperature `T_sys,off + T_c/2` (K). What the code computes. |
+| `T_c`       | noise-tube equivalent input temperature (K). Known from CALDEVICE.   |
+| `Δν`        | bandwidth (Hz). Per-spw `bandwidth` coord.                           |
+| `τ_int`     | total ON+OFF Walsh integration time (s). Per-sample `exposure_time`. |
 
 The whole point of the switching scheme is that `T_c` is stable and
 known to ≲1% from on-table calibration, while `G` is none of those
 things. The combination `S/D` cancels `G` and lets us back out `Tsys`
 in absolute Kelvin without ever measuring `G` directly.
 
-Solving for Tsys: from `D = G T_c` we have `G = D/T_c`. Plug into S:
+Solving for the system temperature: from `D = G T_c` we have `G = D/T_c`.
+Plugging into `S` gives the **exact cycle-mean system temperature** used by
+the code:
 
 ```
-Tsys = T_c · (S − D) / (2 D)                    ← exact
-
-     ≈ (S/2) · T_c / D                          ← used by the code,
-                                                  valid when Tsys ≫ T_c
+Tsys       = (S/2) · T_c / D  =  T_sys,off + T_c/2      ← exact cycle-mean (used by code)
+T_sys,off  = T_c · (S − D) / (2 D)  =  Tsys − T_c/2     ← diode-off
+T_sys,on   = T_sys,off + T_c        =  Tsys + T_c/2     ← diode-on
 ```
 
-The fractional error of the approximation is `D/(S−D) ≈ T_c/(2 Tsys)`,
-roughly 2.5% at the VLA-typical Tsys/T_c ≈ 20 and 10% in the low-band
-limit Tsys/T_c ≈ 5. We carry the approximation into the noise
-propagation, since both contributions track each other and the dominant
-noise term swamps a few-percent bias.
+The cycle-mean `Tsys` differs from diode-off `T_sys,off` solely by the
+elevation-independent constant `+T_c/2` (≈1–3 K, or `T_c/(2 Tsys) ≈ 2.5%`
+at VLA-typical `Tsys/T_c ≈ 20`). Because `+T_c/2` does not depend on
+elevation, Stage A's `τ₀` and `ρ` are strictly invariant under this
+convention, while `T0_tip` and Stage C's `T0` absorb `+T_c/2`. Likewise,
+`σ_Tsys,off = σ_Tsys` identically because the constant shift has zero
+variance.
 
 ---
 
@@ -80,18 +84,27 @@ fractional uncertainty in the measured power is
 
 For VLA switched power, `EXPOSURE` for SYSPOWER rows records the
 **total ON+OFF interval** `τ_int` (≈1 s), so each Walsh state
-accumulates `τ_state = τ_int / 2` of integration time. The per-state
-power uncertainties are therefore
+accumulates `τ_state = τ_int / 2` of integration time. Expressing the
+two states symmetrically around the cycle-mean `Tsys` (`T_sys,off =
+Tsys − T_c/2`, `T_sys,on = Tsys + T_c/2`), the per-state power
+uncertainties are **exact** without any `Tsys ≫ T_c` approximation:
 
 ```
-σ_P_off ≈ G · Tsys / √(Δν · τ_int/2)  =  √2 · G · Tsys / √(Δν τ_int)
-σ_P_on  ≈ √2 · G · (Tsys + T_c) / √(Δν τ_int)
-        ≈ √2 · G · Tsys / √(Δν τ_int)
+σ_P_off = √2 · G · T_sys,off / √(Δν τ_int)  =  √2 · G · (Tsys − T_c/2) / √(Δν τ_int)
+σ_P_on  = √2 · G · T_sys,on  / √(Δν τ_int)  =  √2 · G · (Tsys + T_c/2) / √(Δν τ_int)
 ```
 
-The last approximation uses `Tsys ≫ T_c` again. Cov(P_on, P_off) = 0
-because the two accumulators draw from disjoint time samples at the
-Walsh rate.
+`Cov(P_on, P_off) = 0` because the two accumulators draw from disjoint
+time samples at the Walsh rate. Crucially, when the two per-state
+variances add in `Var(S)` and `Var(D)`, the linear `± Tsys · T_c`
+cross-terms cancel identically:
+
+```
+T_sys,off² + T_sys,on²  =  (Tsys − T_c/2)² + (Tsys + T_c/2)²
+                        =  2 Tsys² + ½ T_c²
+```
+
+There is **zero** `O(T_c / Tsys)` term in `Var(S)` or `Var(D)`.
 
 > **Convention note.** Earlier versions of this derivation used the
 > "per-state" convention (`τ_int` = time on each state), which gave
@@ -128,18 +141,20 @@ self-calibrated measurement.
 
 ### 3.2 Variances of S and D
 
-S and D are linear combinations of P_on and P_off; with Cov(P_on,
-P_off) = 0, and each per-state variance carrying a factor of 2 from
-`τ_state = τ_int/2`:
+S and D are linear combinations of P_on and P_off; with `Cov(P_on,
+P_off) = 0`, each per-state variance carrying a factor of 2 from
+`τ_state = τ_int/2`, and the exact cycle-mean cancellation
+`T_sys,off² + T_sys,on² = 2 Tsys² + ½ T_c²`:
 
 ```
 Var(S) = Var(P_on + P_off) = Var(P_on) + Var(P_off)
-       ≈ 4 · G² Tsys² / (Δν τ_int)
+       = (2 G² / (Δν τ_int)) · (T_sys,off² + T_sys,on²)
+       = (4 G² Tsys² / (Δν τ_int)) · [1 + ¼ (T_c / Tsys)²]
 
 Var(D) = Var(P_on − P_off) = Var(P_on) + Var(P_off)
-       ≈ 4 · G² Tsys² / (Δν τ_int)
+       = (4 G² Tsys² / (Δν τ_int)) · [1 + ¼ (T_c / Tsys)²]
 
-  →  σ_S  ≈  σ_D  ≈  2 · G Tsys / √(Δν τ_int)
+  →  σ_S = σ_D ≈ 2 · G Tsys / √(Δν τ_int)      (up to O((T_c/Tsys)²))
 ```
 
 That factor of 2 over an unswitched total-power measurement of the
@@ -152,56 +167,77 @@ variance summing across two independent accumulators.
 ```
 Cov(S, D)  =  Cov(P_on + P_off, P_on − P_off)
            =  Var(P_on) − Var(P_off)
-           ≈  2 G² · ((Tsys+T_c)² − Tsys²) / (Δν τ_int)
-           ≈  G² · 4 Tsys T_c / (Δν τ_int)
+           =  (2 G² / (Δν τ_int)) · [(Tsys + T_c/2)² − (Tsys − T_c/2)²]
+           =  4 G² Tsys T_c / (Δν τ_int)
 ```
 
 With `∂Tsys/∂S = T_c/(2D)` and `∂Tsys/∂D = −Tsys/D`, the cross-term in
-`σ²_Tsys` is `2 (∂Tsys/∂S)(∂Tsys/∂D) Cov(S, D) = −4 Tsys²/(Δν τ_int)`.
-Its ratio to the D-only variance term (§3.4) is `−(T_c/Tsys)²` —
-strictly negative, so it *reduces* the variance slightly. In `σ_Tsys`,
-omitting it is conservative (slightly overpredicts `σ_Tsys`) by
-`½(T_c/Tsys)² ≲ 0.5%` at VLA (`Tsys/T_c ≈ 10–50`). We drop it.
+`σ²_Tsys` is **exact**:
+
+```
+2 (∂Tsys/∂S)(∂Tsys/∂D) Cov(S, D)  =  −4 Tsys² / (Δν τ_int)
+                                  =  −(T_c/Tsys)² · [4 Tsys⁴ / (T_c² Δν τ_int)]
+```
+
+It is strictly negative and reduces the variance by `(T_c/Tsys)²`
+relative to the leading D-side term.
 
 ### 3.4 Plugging in
 
-S-side contribution, using `G = D/T_c` ⇒ `G²/D² = 1/T_c²`:
+Let `V₀ = 4 Tsys⁴ / (T_c² · Δν τ_int)` and `u = T_c / Tsys`. Using
+`G = D/T_c` ⇒ `G²/D² = 1/T_c²`:
+
+S-side contribution:
 
 ```
-(∂Tsys/∂S)² σ²_S  =  ( T_c / (2D) )² · 4 G² Tsys² / (Δν τ_int)
-                  =  ( T_c² / (4 D²) ) · 4 (D²/T_c²) Tsys² / (Δν τ_int)
-                  =  Tsys² / ( Δν τ_int )
+(∂Tsys/∂S)² σ²_S  =  ( T_c / (2D) )² · (4 G² Tsys² / (Δν τ_int)) · (1 + ¼ u²)
+                  =  ( Tsys² / (Δν τ_int) ) · (1 + ¼ u²)
+                  =  V₀ · (¼ u² + (1/16) u⁴)
 ```
 
 The factor inside the parentheses simplifies because the explicit `D²`
-in the variance cancels the implicit one hidden in `G`. What's left is
-exactly the **naive radiometer-equation variance** Tsys²/(Δν τ_int) —
-the contribution you would get from a perfectly known calibrator.
+in the variance cancels the implicit one hidden in `G`. The leading
+piece `Tsys²/(Δν τ_int)` is exactly the **naive radiometer-equation
+variance** — the contribution you would get from a perfectly known
+calibrator.
 
 D-side contribution, same substitution:
 
 ```
-(∂Tsys/∂D)² σ²_D  =  ( Tsys / D )² · 4 G² Tsys² / (Δν τ_int)
-                  =  ( Tsys² / D² ) · 4 (D²/T_c²) Tsys² / (Δν τ_int)
-                  =  4 · Tsys⁴ / ( T_c² · Δν τ_int )
+(∂Tsys/∂D)² σ²_D  =  ( Tsys / D )² · (4 G² Tsys² / (Δν τ_int)) · (1 + ¼ u²)
+                  =  V₀ · (1 + ¼ u²)
 ```
 
-### 3.5 Ratio of D-side to S-side
+### 3.5 Exact delta-method sum and ratio of D-side to S-side
 
 ```
-D-side / S-side  =  [ 4 Tsys⁴ / (T_c² Δν τ) ]  /  [ Tsys² / (Δν τ) ]
-                 =  4 · (Tsys / T_c)²
+D-side / S-side  =  4 · (Tsys / T_c)²
 ```
 
-For VLA Tsys/T_c ≈ 10–50, the D-side dominates by 400–10000×.
-**Three orders of magnitude or more.** So the D-side alone gives the
-right answer to within a fraction of a percent, and we can collapse:
+For VLA `Tsys/T_c ≈ 10–50`, the D-side dominates by 400–10000× —
+**three orders of magnitude or more**. Summing all three exact
+first-order contributions (D-side, S-side, and `Cov(S, D)`):
 
 ```
-σ²_Tsys  ≈  (∂Tsys/∂D)² σ²_D  =  4 Tsys⁴ / ( T_c² · Δν τ_int )
+σ²_Tsys,exact  =  V₀ · [ (1 + ¼ u²) + (¼ u² + (1/16) u⁴) − u² ]
+               =  V₀ · [ 1 − ½ (T_c/Tsys)² + (1/16) (T_c/Tsys)⁴ ]
+               =  V₀ · [ 1 − ¼ (T_c/Tsys)² ]²
 
-→  σ_Tsys  ≈  2 · Tsys² / ( T_c · √(Δν τ_int) )
+→  σ_Tsys,exact  =  (2 Tsys² / (T_c √(Δν τ_int))) · [ 1 − ¼ (T_c/Tsys)² ]
+                 =  σ_Tsys · [ 1 − ¼ (T_c/Tsys)² ]
 ```
+
+where the formula implemented in `tipopac` is the leading term:
+
+```
+σ_Tsys  =  2 · Tsys² / ( T_c · √(Δν τ_int) )
+```
+
+There is **zero** `O(T_c/Tsys)` error: the `¼ u²` excess in `Var(D)`,
+the `¼ u²` signal-side term, and the `−u²` covariance term combine to
+`−½ u²` in variance, so `tipopac`'s formula is net conservative
+(slightly larger than exact) by `+¼ (T_c/Tsys)² ≤ 0.25%` at VLA
+(`Tsys/T_c ≥ 10`).
 
 ---
 
@@ -259,14 +295,12 @@ the high-airmass samples carry most of the τ leverage.
 
 Approximations made and their cost (all small at VLA):
 
-| Approximation                                | Fractional error |
-| -------------------------------------------- | ---------------- |
-| `Tsys ≫ T_c` in `Tsys = (S/2) T_c / D`       | T_c/(2 Tsys) ~ 2–5% |
-| Same approximation in `σ_P_on`               | T_c/Tsys ~ 5–10% |
+| Convention or approximation                  | Effect |
+| -------------------------------------------- | ------ |
+| Cycle-mean `Tsys = (S/2) T_c / D`            | Exact `+T_c/2` constant offset (Stage-A `τ₀`, `ρ` invariant; `T_sys,off² + T_sys,on² = 2 Tsys² + ½ T_c²` cancels the `O(T_c/Tsys)` variance term identically) |
+| Dropping `O((T_c/Tsys)²)` in `Var(D)`, S-side, and `Cov(S, D)` | Zero `O(T_c/Tsys)` term; net conservative by `+¼(T_c/Tsys)² ≤ 0.25%` for `Tsys/T_c ≥ 10` (`√(1 − ½ u² + (1/16) u⁴)`) |
 | `Cov(P_on, P_off) = 0`                       | true to ≲1% from gain drift on > τ_int timescales |
-| `Cov(S, D)` dropped                          | conservative by ½(T_c/Tsys)² ≲ 0.5% |
-| S-side contribution dropped                  | 1/(4·(Tsys/T_c)²) ≲ 0.25% |
-| Linearization (first-order propagation)      | (σ_D/D)² · higher-order, ≲ 0.5% |
+| Linearization (first-order propagation)      | `(σ_D/D)²` higher-order, ≲ 0.5% |
 
 The dominant *uncontrolled* corrections are not in the math above:
 
@@ -354,7 +388,8 @@ Reinterpretation under the corrected formula (`2` prefactor with
 the discrepancy and leaves a ~30% residual plausibly attributable to
 gain drift within τ_int and sub-second atmospheric fluctuation (both
 of which add in the direction of underprediction; the dropped
-`Cov(S, D)` term has the opposite sign and is ≲ 0.5%, §3.3). The shape
+`O((T_c/Tsys)²)` delta-method terms have zero `O(T_c/Tsys)` component
+and are net conservative by `+¼(T_c/Tsys)² ≤ 0.25%`, §3.5). The shape
 diagnostics (Tsys exponent ≈ +2, T_c exponent ≈ −1) are unaffected by
 the prefactor and confirm the Tsys²/T_c functional form over the naive
 Tsys/√BT.

@@ -1492,3 +1492,55 @@ def test_residual_rms_heatmap_all_zero_has_valid_log_domain() -> None:
     assert scale["domainMin"] > 0.0
     assert scale["domainMax"] > scale["domainMin"]
     assert vl_convert.vegalite_to_svg(chart.to_json()).startswith("<svg")
+
+
+def test_elevation_curve_filters_out_of_range_zenith_angles_from_scatter_and_y_scale() -> (
+    None
+):
+    """Unflagged z < 0 or z >= ZENITH_MAX_DEG samples drop from scatter df and y_scale."""
+    ds = _make_plot_ds(n_scan=1, n_ant=1, n_spw=1, success=True)
+    # Valid samples at indices 1, 2, 3 (z=35, 50, 70; Tsys=80 K);
+    # unflagged out-of-range samples at index 0 (z=-5) and index 4 (z=90.5) with huge Tsys.
+    ds["zenith_angle"].values[0, 0, :] = [-5.0, 35.0, 50.0, 70.0, 90.5]
+    ds["Tsys"].values[0, 0, 0, :, 0] = 5000.0
+    ds["Tsys"].values[0, 0, 0, :, 4] = 9000.0
+
+    chart = PlotData(ds).elevation_curve(scan=1, antenna="ea01", spw=0).build()
+    scatter_df = chart.layer[0].data
+    assert len(scatter_df) == 6  # 3 valid timestamps × 2 polarizations
+    assert (scatter_df["zenith_angle"] >= 0.0).all()
+    assert (scatter_df["zenith_angle"] < 89.0).all()
+
+    spec = chart.to_dict()
+    x_lo, x_hi = spec["layer"][0]["encoding"]["x"]["scale"]["domain"]
+    assert 0.0 <= x_lo < 35.0
+    assert 70.0 < x_hi < 89.0
+    y_lo, y_hi = spec["layer"][0]["encoding"]["y"]["scale"]["domain"]
+    assert y_lo > 0.0
+    assert y_hi < 200.0  # not blown up to 9000 K
+    assert vl_convert.vegalite_to_svg(chart.to_json()).startswith("<svg")
+
+
+def test_summary_and_run_summary_use_persisted_pwv_grid_bounds() -> None:
+    """Summary and RunSummary bound notes and Ka/Q cap use ds.attrs grid bounds/step."""
+    ds = _make_plot_ds(n_scan=2, n_ant=2, n_spw=2)
+    ds.attrs["atm_profile_source"] = "open_meteo"
+    ds.attrs["pwv_grid_min_mm"] = 1.0
+    ds.attrs["pwv_grid_max_mm"] = 10.0
+    ds.attrs["pwv_grid_step_mm"] = 0.5
+    ds["pwv"] = (("group", "antenna"), np.array([[9.7, 5.0]], dtype=np.float32))
+    ds["pwv_err"] = (("group", "antenna"), np.array([[0.1, 0.1]], dtype=np.float32))
+    ds["pwv_kaq"] = (("scan",), np.array([9.99, 5.0], dtype=np.float32))
+
+    summary_html = PlotData(ds).summary()._render()
+    run_html = PlotData(ds).run_summary()._render()
+    assert "(1 at search bound)</dd>" in summary_html
+    assert "(1 at search bound)" in run_html
+    assert "<td>≥ 10</td><td>5.0</td>" in summary_html
+
+    # Larger step (2 mm) marks 2.5 mm as within one step of the 1 mm floor.
+    ds.attrs["pwv_grid_max_mm"] = 50.0
+    ds.attrs["pwv_grid_step_mm"] = 2.0
+    ds["pwv"] = (("group", "antenna"), np.array([[2.5, 15.0]], dtype=np.float32))
+    assert "(1 at search bound)</dd>" in PlotData(ds).summary()._render()
+    assert "(1 at search bound)" in PlotData(ds).run_summary()._render()

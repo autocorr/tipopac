@@ -401,6 +401,9 @@ Attrs
   compression_fix     : str              (compression-fix label, §5.2a; absent when the fix is off)
   compression_gates   : str  (JSON; gate thresholds, prior and χ² references; absent when the fix is off)
   stage_b_tau_floor   : str  (JSON; per-band fractional τ floor of the Stage-B cost, §6)
+  pwv_grid_min_mm     : float            (lower bound of the active Stage-B PWV search grid, mm)
+  pwv_grid_max_mm     : float            (upper bound of the active Stage-B PWV search grid, mm)
+  pwv_grid_step_mm    : float            (step of the active Stage-B PWV grid, mm)
   n_encoder_glitches  : int              (pointing samples repaired by the reader despike, §3)
   shadow_tolerance_m  : float            (tolerance of the shadow flagging, §8; absent when off)
   drive_settle_s      : float            (settle window after drive onset, §8; absent when off)
@@ -416,8 +419,13 @@ Attrs
 - **Antenna dim is retained even when degenerate.** Under
   `independent_tau_solve` the Stage-A `tau_zenith(scan, spw)` is
   broadcast to every antenna (so caltable writers see the same shape
-  regardless of mode); the per-antenna PWV anchor consequently emits
-  identical `pwv[ant]` across antennas. This is deliberate.
+  regardless of mode), while `tau_err` is written only on passing
+  antennas so screened-out antennas cannot contribute weight.
+  `schema.antenna_weighted_tau` recognizes shared-τ modes (and
+  antenna-degenerate arrays when `mode` is absent) and returns the
+  joint `(tau, err)` directly without deflating `err` by √K. The
+  per-antenna PWV anchor likewise emits identical `pwv[ant]` across
+  antennas. This is deliberate.
 - **Time axis is per-scan-local and NaN-padded.** No MultiIndex.
   `ds["flag"]` masks the pad and any flagged sample.
 - **`flag` is a reason bitmask.** Any nonzero value is flagged; test
@@ -655,12 +663,20 @@ native PWV, not the measured τ: σ_τ scales with the Tcal error, and weighting
 by it alone pulls PWV low. `ds.attrs["stage_b_tau_floor"]` records the table;
 the Ka/Q cloud PWV (§6.2) uses the same floor.
 
-Cells with non-finite `τ_z`, `τ_z ≤ 0`, non-finite `σ_τ`, or `σ_τ ≤ 0` are
-dropped, and `attach_stage_b` masks `fit_success == False` cells (collapsed
-across antennas via `any(dim="antenna")` under shared-τ global modes so
-every antenna keeps the identical PWV). Minimisation is
+Cells with non-finite `τ_z`, bound-clamped `τ_z` (`τ_z ≤ 0` or `τ_z`
+within `1e-6` of `τ_upper`), non-finite or non-positive `σ_τ`, or hard
+Stage-A failures are dropped across all bands. On high-frequency tipping
+bands (`Ku`, `K`, `Ka`, `Q`), `attach_stage_b` additionally masks
+`fit_success == False` cells so cloud-flattened near-zero opacities do
+not pull PWV low; on explicit low-frequency runs (`L`, `S`, `C`, `X`),
+positive interior `poorly_identified` cells are retained to avoid upward
+2σ Eddington truncation bias. Under shared-τ global modes, `tau_err`
+and `fit_success` are collapsed over antennas so every antenna sees the
+same SPW set and keeps identical shared PWV. Minimisation is
 `scipy.optimize.minimize_scalar(method="bounded")` against the intersection
-of the configured PWV search range and each contributing grid's `pwv_mm` axis.
+of the configured PWV search range and each contributing grid's `pwv_mm` axis,
+persisting `pwv_grid_min_mm`, `pwv_grid_max_mm`, and `pwv_grid_step_mm` in
+`ds.attrs`.
 
 **σ_PWV.** Cramér–Rao at the fitted PWV:
 
@@ -671,9 +687,11 @@ of the configured PWV search range and each contributing grid's `pwv_mm` axis.
 The floor treats the instrument term as independent per spw; its share
 common to a receiver tip is not modelled, so σ_PWV is still an underestimate.
 
-A PWV within one grid step of the search bounds (`anchor.pwv_at_bound`)
-logs a WARNING per group, and both summaries note the antenna count: the
-true PWV may lie outside the range, and σ_PWV there means little.
+A PWV within one grid step of the active search bounds (`anchor.pwv_at_bound`
+with `anchor.pwv_grid_bounds(ds)`, falling back to default bounds when the
+attrs are absent) logs a WARNING per group, and both summaries note the
+antenna count: the true PWV may lie outside the range, and σ_PWV there
+means little.
 
 `∂τ_grid/∂PWV` is the analytical slope of the bilinear interpolant
 (`PwvGrid.dtau_dpwv`). No Hessian inversion, no SVD.
@@ -808,15 +826,20 @@ inside the per-sample fit loop.
 
 ### 7.1 `attach_profile(ds, source, afgl_climatology)`
 
-The **single** network-touching stage. Idempotent: re-running on a
-dataset that already has `atm_pressure` is a no-op.
+The **single** network-touching stage. `TippingAnalysis.fetch_atm_profile`
+is idempotent for identical `(source, afgl_climatology)` when
+`atm_pressure` is already present; calling it again with changed
+parameters clears the cached grids and any downstream fit outputs and
+re-fetches.
 
 - **Cloud cover.** On the open-meteo route (on or after the archive
   start), one more call fetches `cloud_cover{,_low,_mid,_high}` from
   `models=gfs_global`: a ~13–25 km cell, since one 3 km HRRR cell can miss
   cloud over the Plains. The nearest hour is written per scan to
-  `cloud_cover(scan, cloud_layer)`. It is a single attempt; a
-  failure logs a warning, omits the var, and never affects the profile.
+  `cloud_cover(scan, cloud_layer)`. On recent archive dates (within the
+  2-day lag window), a fetch failure or `NaN` scan-hour slice retries once
+  against `/v1/forecast`; otherwise a failure logs a warning, omits the
+  var, and never affects the profile.
 
 - **`source="open-meteo"` (default).** One HTTP call against
   `historical-forecast-api.open-meteo.com/v1/forecast` (the forecast API
@@ -959,11 +982,12 @@ True, drive_settle_s: float = 3.0)` updates `ds["flag"]` in place.
   stay excluded.
 - **Drive transients.** `pointing.drive_mask`, applied after shadowing.
   Per (scan, antenna), a sample is moving when its encoder elevation
-  rate since the previous sample is ≥ 0.2 °/s in the dominant tip direction
-  (the direction with the largest total elevation travel across sustained
-  runs of ≥ 3 moving samples). The drive runs from the first to the last
-  qualifying run in that direction. Samples before onset + `drive_settle_s`
-  and after the drive end are flagged. Each tip opens with about 6
+  rate since the previous sample is ≥ 0.2 °/s; qualifying runs have
+  length ≥ 3 moving samples. Adjacent same-direction runs not separated
+  by an opposing qualifying run are merged, and the drive spans the
+  dominant uninterrupted segment by total elevation travel (preventing
+  reverse pre-slews or trailing slews from being bridged across). Samples
+  before onset + `drive_settle_s` and after the drive end are flagged. Each tip opens with about 6
   samples at a constant stored elevation, or slewing the other way,
   that sit off the moving-tip model by a step whose sign follows the tip
   direction; the first seconds of the drive are still biased, which
@@ -1017,7 +1041,10 @@ row index in the source `ANTENNA` table (`ANTENNA1` / `ANTENNA_ID`) so
 antenna-sliced datasets preserve true source antenna IDs, and raising
 `ValueError` if any dataset antenna is absent from the source. A
 pre-existing output directory is replaced only after required-variable,
-source-path, and antenna-ID validation succeeds. Because the writers
+source-path, antenna-ID, and spectral-window-ID validation succeeds, and
+only if an existing target is an empty directory or an existing casacore
+table (`table.dat` present), never a symlink, source path, or current
+working directory. Because the writers
 re-read the source, `write_outputs` skips them with a warning
 when the source directory has moved; `write_caltables`, which takes
 explicit paths, still raises there.
@@ -1043,10 +1070,13 @@ on `buildmytasks` or a `casa` process; it does not mean zero
   `MOUNT` (`ALT-AZ`), `MEAS_FREQ_REF` (5, TOPO) and `TYPE`
   (`GROUND-BASED`) are absent from the SDM and set by convention.
   `FPARAM`/`PARAMERR` are `schema.antenna_weighted_tau` over the
-  `fit_success` cells, so all antennas in a `(scan, spw)` share one
-  value; opacity is a sky property and per-antenna tipping τ is noisy.
-  `FLAG` is therefore set per `(scan, spw)`, never per antenna — a
-  flagged antenna row would make `applycal` drop that antenna's data.
+  `fit_success` cells (returning the joint uncertainty without √K
+  deflation in shared-τ modes), so all antennas in a `(scan, spw)` share
+  one value; opacity is a sky property and per-antenna tipping τ is noisy.
+  Rows are emitted for every antenna in the source `ANTENNA` table
+  (`range(n_source_ant)`) even when `ds` is antenna-sliced, and `FLAG` is
+  set per `(scan, spw)`, never per antenna — missing or flagged antenna
+  rows would make `applycal` drop those antennas' data.
 - **Tcal caltable (CALDEVICE clone).** Copy the source CALDEVICE
   subtable and write `[[tcal_fit_R, tcal_fit_L], [0., 0.]]` per
   `(antenna, spw)` cell — row 0 is the fitted noise-tube values, row

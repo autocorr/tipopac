@@ -24,14 +24,17 @@ inside a sandbox, invoke `.venv/bin/{python,pytest,ruff,ty}` directly).
 
 ```bash
 uv sync                                # install / sync deps
-uv run pytest                          # all tests
-uv run pytest -m "not slow"            # skip integration (needs data/tip_test.ms)
+uv run pytest                          # non-slow, non-network tests (default via pyproject.toml addopts)
+uv run pytest -m ""                    # all tests (including slow integration & live network)
+uv run pytest -m slow                  # integration tests only (needs data/tip_test.ms & data/tip_test.sdm)
 uv run ruff check . && uv run ruff format .
 uv run ty check src/tipopac            # type-check — `ty`, NEVER mypy
 ```
 
-The integration test is gated by `pytest.mark.slow` and needs the
-~7 GB MS at `data/tip_test.ms`.
+Integration tests are gated by `pytest.mark.slow` (requiring the ~7 GB MS at
+`data/tip_test.ms` and SDM at `data/tip_test.sdm`) and live Open-Meteo tests by
+`pytest.mark.network`; both are deselected by default via `pyproject.toml`
+`addopts`.
 
 ## Conventions that aren't visible from any one file
 

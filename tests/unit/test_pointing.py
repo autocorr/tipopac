@@ -239,3 +239,127 @@ def test_drive_handles_duplicate_timestamps_without_warning() -> None:
         mask = drive_mask(ds, 3.0).values[0, 0]
     assert mask[:9].all()
     assert not mask[9:].any()
+
+
+# ---------------------------------------------------------------------------
+# Phase 6.5: duplicate timestamps in despike_encoder & multi-segment pre-slews
+# ---------------------------------------------------------------------------
+
+
+def test_despike_duplicate_timestamp_repairs_interior_glitch_without_warning() -> None:
+    """Duplicate timestamps (dt == 0) must not emit RuntimeWarnings or disable repair."""
+    import warnings
+
+    truth = _tip(n=20, rate=0.4)
+    za = truth.copy()
+    # Duplicate timestamp at index 5 (dt == 0, dx == 0) and inject a 15 deg glitch.
+    za[5] = za[4]
+    truth_dup = za.copy()
+    za[12] += 15.0
+    ds = _ds(za, np.full(za.size, 5.0))
+    ds["time_utc"].values[0, 5] = ds["time_utc"].values[0, 4]
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        out = despike_encoder(ds)
+
+    np.testing.assert_allclose(_za(out), truth_dup, atol=0.05)
+    assert out.attrs["n_encoder_glitches"] == 1
+
+
+def test_despike_duplicate_timestamps_near_edges_repair_end_glitches() -> None:
+    """Duplicate timestamps adjacent to scan edges still select distinct anchor pairs."""
+    import warnings
+
+    truth = _tip(n=25, rate=0.4)
+    za = truth.copy()
+    za[3] = za[2]
+    za[-3] = za[-4]
+    truth_dup = za.copy()
+    za[0] += 45.0
+    za[-1] -= 45.0
+    ds = _ds(za, np.full(za.size, 5.0))
+    ds["time_utc"].values[0, 3] = ds["time_utc"].values[0, 2]
+    ds["time_utc"].values[0, -3] = ds["time_utc"].values[0, -4]
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        out = despike_encoder(ds)
+
+    np.testing.assert_allclose(_za(out), truth_dup, atol=0.1)
+    assert out.attrs["n_encoder_glitches"] == 2
+
+
+def test_despike_all_identical_timestamps_emits_no_warning() -> None:
+    """All-identical timestamps fall back to zero slope and repair glitches cleanly."""
+    import warnings
+
+    truth = np.full(10, 45.0, dtype=np.float64)
+    za = truth.copy()
+    za[0] += 30.0
+    za[5] -= 30.0
+    ds = _ds(za, np.full(za.size, 5.0))
+    ds["time_utc"].values[0, :] = 5.1e9
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        out = despike_encoder(ds)
+
+    np.testing.assert_allclose(_za(out), truth, atol=0.05)
+    assert out.attrs["n_encoder_glitches"] == 2
+
+
+def test_drive_does_not_bridge_across_reverse_pre_slew() -> None:
+    """Same-sign runs separated by an opposing pre-slew must not be bridged."""
+    # 3 leftover downward samples (-0.5 deg/s el => +0.5 deg/s za),
+    # 15 s upward pre-slew (+1.0 deg/s el => -1.0 deg/s za, +15 deg),
+    # 31 s downward tip (-0.6 deg/s el => +0.6 deg/s za, -18.6 deg).
+    down_leftover = 40.0 + 0.5 * np.arange(4, dtype=np.float64)  # indices 0..3
+    up_preslew = down_leftover[-1] - 1.0 * np.arange(
+        1, 16, dtype=np.float64
+    )  # indices 4..18
+    down_tip = up_preslew[-1] + 0.6 * np.arange(
+        1, 32, dtype=np.float64
+    )  # indices 19..49
+    za = np.concatenate([down_leftover, up_preslew, down_tip])
+
+    mask0 = _drive(za, settle_s=0.0)
+    assert mask0[:19].all()
+    assert not mask0[19:].any()
+
+    mask3 = _drive(za, settle_s=3.0)
+    assert mask3[:22].all()
+    assert not mask3[22:].any()
+
+
+def test_drive_does_not_bridge_across_trailing_reverse_slew() -> None:
+    """A trailing reverse return slew followed by same-sign settle is flagged as post-drive."""
+    lead = np.full(5, 30.0, dtype=np.float64)  # indices 0..4
+    tip = lead[-1] + 0.6 * np.arange(
+        1, 31, dtype=np.float64
+    )  # indices 5..34 (-18 deg el)
+    ret_slew = tip[-1] - 1.0 * np.arange(
+        1, 11, dtype=np.float64
+    )  # indices 35..44 (+10 deg el)
+    tail = ret_slew[-1] + 0.5 * np.arange(
+        1, 5, dtype=np.float64
+    )  # indices 45..48 (-2 deg el)
+    za = np.concatenate([lead, tip, ret_slew, tail])
+
+    mask = _drive(za, settle_s=3.0)
+    assert mask[:8].all()
+    assert not mask[8:35].any()
+    assert mask[35:].all()
+
+
+def test_drive_bridges_brief_stationary_pause_without_reverse_slew() -> None:
+    """Same-sign runs separated only by a brief stationary pause remain one tip span."""
+    lead = np.full(5, 66.0, dtype=np.float64)  # 0..4
+    part1 = lead[-1] - 0.4 * np.arange(1, 16, dtype=np.float64)  # 5..19
+    pause = np.full(2, part1[-1], dtype=np.float64)  # 20..21
+    part2 = pause[-1] - 0.4 * np.arange(1, 16, dtype=np.float64)  # 22..36
+    za = np.concatenate([lead, part1, pause, part2])
+
+    mask = _drive(za, settle_s=3.0)
+    assert mask[:8].all()
+    assert not mask[8:].any()

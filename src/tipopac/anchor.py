@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Sequence
 
 import numpy as np
 import xarray as xr
@@ -28,6 +29,8 @@ from tipopac.atmgrid import (
     DEFAULT_PWV_STEP_MM,
     PwvGrid,
 )
+from tipopac.bands import HIGH_FREQ_DEFAULT
+from tipopac.fit import _TAU_BOUND_TOL, _TAU_HI
 from tipopac.timeutils import assign_groups
 
 _log = logging.getLogger(__name__)
@@ -38,6 +41,7 @@ __all__ = [
     "attach_stage_b",
     "compute_t_mean_grid",
     "pwv_at_bound",
+    "pwv_grid_bounds",
     "write_am_curve",
 ]
 
@@ -46,15 +50,64 @@ __all__ = [
 _PWV_MIN_MM: float = DEFAULT_PWV_MIN_MM
 _PWV_MAX_MM: float = DEFAULT_PWV_MAX_MM
 
+# Upper-bound exclusion threshold matching Stage A's clamped-τ margin,
+# quantized through float32 so float32-stored Stage-A values at _TAU_HI - 1e-6
+# are reliably caught.
+_TAU_UPPER_VALID: float = float(np.float32(_TAU_HI - _TAU_BOUND_TOL))
+
 _TAU_FLOOR_FRAC: dict[str, float] = {"K": 0.048, "Ka": 0.044, "Q": 0.046}
 
 
-def pwv_at_bound(pwv: np.ndarray) -> np.ndarray:
-    """True where *pwv* lies within one grid step of the default search bounds."""
-    pwv = np.asarray(pwv, dtype=np.float64)
-    return (pwv <= _PWV_MIN_MM + DEFAULT_PWV_STEP_MM) | (
-        pwv >= _PWV_MAX_MM - DEFAULT_PWV_STEP_MM
+def _grid_pwv_bounds(grids: Sequence[PwvGrid]) -> tuple[float, float, float]:
+    """Return ``(pwv_min_mm, pwv_max_mm, pwv_step_mm)`` for *grids*.
+
+    Uses the intersection ``[max(min), min(max)]`` across grids (matching
+    :func:`anchor_pwv`'s search bounds) and the largest median grid step,
+    falling back to the default grid constants when *grids* is empty.
+    """
+    if not grids:
+        return DEFAULT_PWV_MIN_MM, DEFAULT_PWV_MAX_MM, DEFAULT_PWV_STEP_MM
+    lo = max(float(g.pwv_mm[0]) for g in grids)
+    hi = min(float(g.pwv_mm[-1]) for g in grids)
+    steps = [float(np.median(np.diff(g.pwv_mm))) for g in grids if g.pwv_mm.size >= 2]
+    step = max(steps) if steps else DEFAULT_PWV_STEP_MM
+    return lo, hi, step
+
+
+def pwv_grid_bounds(ds: xr.Dataset) -> tuple[float, float, float]:
+    """Return ``(pwv_min_mm, pwv_max_mm, pwv_step_mm)`` from ``ds.attrs``.
+
+    Falls back to :data:`DEFAULT_PWV_MIN_MM`, :data:`DEFAULT_PWV_MAX_MM`,
+    and :data:`DEFAULT_PWV_STEP_MM` for any absent or non-finite attr.
+    """
+
+    def _get(key: str, default: float) -> float:
+        raw = ds.attrs.get(key)
+        if raw is None:
+            return default
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            return default
+        return val if np.isfinite(val) else default
+
+    return (
+        _get("pwv_grid_min_mm", DEFAULT_PWV_MIN_MM),
+        _get("pwv_grid_max_mm", DEFAULT_PWV_MAX_MM),
+        _get("pwv_grid_step_mm", DEFAULT_PWV_STEP_MM),
     )
+
+
+def pwv_at_bound(
+    pwv: np.ndarray,
+    *,
+    pwv_min_mm: float = _PWV_MIN_MM,
+    pwv_max_mm: float = _PWV_MAX_MM,
+    pwv_step_mm: float = DEFAULT_PWV_STEP_MM,
+) -> np.ndarray:
+    """True where *pwv* lies within one grid step of the search bounds."""
+    pwv = np.asarray(pwv, dtype=np.float64)
+    return (pwv <= pwv_min_mm + pwv_step_mm) | (pwv >= pwv_max_mm - pwv_step_mm)
 
 
 def _tau_floor(
@@ -110,11 +163,12 @@ def anchor_pwv(
 
     Notes
     -----
-    Under ``independent_tau_solve`` mode the Stage-A τ_z(scan, spw) is
-    broadcast equal across all antennas (per the schema §4 convention),
-    so the per-antenna anchor returns identical PWV per antenna. Under
-    ``independent_tau`` the τ_z varies per (scan, ant, spw) and the
-    fit produces a distinct PWV per antenna.
+    Under ``independent_tau_solve`` / ``tcal_solve`` mode, Stage A broadcasts
+    ``tau_zenith(scan, spw)`` across all antennas while writing ``tau_err``
+    only on passing antennas; :func:`attach_stage_b` broadcasts the shared
+    error across antennas before calling ``anchor_pwv`` so all antennas keep
+    identical shared PWV. Under ``independent_tau`` the τ_z varies per
+    (scan, ant, spw) and the fit produces a distinct PWV per antenna.
     """
     if tau_z.shape != tau_err.shape:
         raise ValueError(f"tau_z shape {tau_z.shape} != tau_err shape {tau_err.shape}")
@@ -245,18 +299,61 @@ def attach_stage_b(
 
     # tau_zenith is fit spillover-free (the η·Bg·airmass term lives inside
     # the Stage-A model), so PWV anchors on it directly — no de-bias step.
-    # Mask unsuccessful (e.g. poorly_identified / clamped) Stage-A cells so
-    # degraded K/Ka/Q tips cannot pull PWV low. Under shared-τ global modes,
-    # collapse fit_success over antennas so all antennas see the same SPW set
-    # and keep identical shared PWV (design.md §6).
+    # Across all bands, exclude bound-clamped opacities (tau <= 0 or
+    # tau >= _TAU_HI - 1e-6), non-finite/non-positive errors, and hard
+    # Stage-A failures. Restrict the σ_τ/τ <= 0.5 (fit_success) gate to
+    # high-frequency tipping bands (Ku, K, Ka, Q) so degraded K/Ka/Q tips
+    # cannot pull PWV low while explicit low-band (C, X, …) runs retain
+    # positive interior low-SNR fits without 2σ upward Eddington bias.
     tau_z_in = ds["tau_zenith"]
     tau_err_in = ds["tau_err"]
+    shared_tau = ds.attrs.get("mode") in ("tcal_solve", "independent_tau_solve")
+
+    if shared_tau:
+        # Under shared-τ global modes, non-passing antennas may carry NaN
+        # tau_err while tau_zenith broadcasts across all antennas. Broadcast
+        # the shared joint tau_err from valid passing cells so every antenna
+        # sees the identical SPW set and keeps identical shared PWV (§6).
+        err_valid = tau_err_in.where(np.isfinite(tau_err_in) & (tau_err_in > 0.0))
+        if "fit_reason" in ds.data_vars:
+            err_valid = err_valid.where(
+                ds["fit_reason"].isin(["ok", "poorly_identified"])
+            )
+        err_count = err_valid.count(dim="antenna")
+        shared_err = err_valid.fillna(0.0).sum(dim="antenna") / err_count.where(
+            err_count > 0
+        )
+        tau_err_in = xr.broadcast(shared_err, tau_err_in)[0].transpose(*tau_err_in.dims)
+
+    keep = (
+        np.isfinite(tau_z_in)
+        & (tau_z_in > 0.0)
+        & (tau_z_in < _TAU_UPPER_VALID)
+        & np.isfinite(tau_err_in)
+        & (tau_err_in > 0.0)
+    )
+    if "fit_reason" in ds.data_vars:
+        reason_ok = ds["fit_reason"].isin(["ok", "poorly_identified"])
+        if shared_tau:
+            reason_ok = reason_ok.any(dim="antenna")
+        keep = keep & reason_ok
     if "fit_success" in ds.data_vars:
         ok = ds["fit_success"]
-        if ds.attrs.get("mode") in ("tcal_solve", "independent_tau_solve"):
+        if shared_tau:
             ok = ok.any(dim="antenna")
-        tau_z_in = tau_z_in.where(ok)
-        tau_err_in = tau_err_in.where(ok)
+        bands_arr = np.asarray(ds.coords["band"].values, dtype=str)
+        high_freq = xr.DataArray(np.isin(bands_arr, HIGH_FREQ_DEFAULT), dims=("spw",))
+        keep = keep & (~high_freq | ok)
+
+    tau_z_in = tau_z_in.where(keep)
+    tau_err_in = tau_err_in.where(keep)
+
+    all_grids = list(grids.values())
+    grid_min, grid_max, grid_step = _grid_pwv_bounds(all_grids)
+    search_lo = min(float(g.pwv_mm[0]) for g in all_grids) if all_grids else _PWV_MIN_MM
+    search_hi = (
+        max(float(g.pwv_mm[-1]) for g in all_grids) if all_grids else _PWV_MAX_MM
+    )
     pwv, pwv_err = anchor_pwv_grouped(
         tau_z_in.values,
         tau_err_in.values,
@@ -264,8 +361,13 @@ def attach_stage_b(
         freqs_Hz,
         groups,
         bands=ds.coords["band"].values,
+        pwv_min_mm=search_lo,
+        pwv_max_mm=search_hi,
     )
     ds.attrs["stage_b_tau_floor"] = json.dumps(_TAU_FLOOR_FRAC)
+    ds.attrs["pwv_grid_min_mm"] = float(grid_min)
+    ds.attrs["pwv_grid_max_mm"] = float(grid_max)
+    ds.attrs["pwv_grid_step_mm"] = float(grid_step)
     # A real `group` index coord, so select_group's .sel is label-based.
     ds.coords["group"] = np.arange(n_group, dtype=np.int32)
     ds.coords["scan_group"] = (("scan",), groups)
@@ -281,14 +383,18 @@ def attach_stage_b(
     ds["pwv_err"] = (("group", "antenna"), pwv_err.astype(np.float32))
     ant_names = np.asarray(ds["antenna"].values, dtype=str)
     for k in range(n_group):
-        at_bound = pwv_at_bound(pwv[k])
+        group_grids = [g for i, g in grids.items() if groups[i] == k]
+        g_min, g_max, g_step = _grid_pwv_bounds(group_grids)
+        at_bound = pwv_at_bound(
+            pwv[k], pwv_min_mm=g_min, pwv_max_mm=g_max, pwv_step_mm=g_step
+        )
         if at_bound.any():
             _log.warning(
-                "Group %d: PWV is within one grid step of the %.0f–%.0f mm search "
+                "Group %d: PWV is within one grid step of the %g–%g mm search "
                 "range for %s; the true PWV may lie outside it",
                 k,
-                _PWV_MIN_MM,
-                _PWV_MAX_MM,
+                g_min,
+                g_max,
                 ", ".join(ant_names[at_bound]),
             )
     write_am_curve(ds, grids, pwv, groups)

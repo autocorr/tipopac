@@ -38,6 +38,41 @@ _INDEPENDENT_TO_BACKEND: dict[str, str] = {
     "independent_tau_solve": "tcal_solve",
 }
 
+_ATM_PROFILE_VARS: frozenset[str] = frozenset(
+    {
+        "atm_pressure",
+        "atm_temperature",
+        "atm_h2o_vmr",
+        "surface_pressure_hPa",
+        "cloud_cover",
+        "cloud_layer",
+        "atm_level",
+    }
+)
+_ATM_PROFILE_ATTRS: frozenset[str] = frozenset(
+    {"atm_profile_source", "open_meteo_query", "cloud_cover_query"}
+)
+_GRID_VARS: frozenset[str] = frozenset({"pwv_profile_source", "pwv_model"})
+_KNOWN_FIT_VARS: frozenset[str] = (
+    (frozenset(schema.OPTIONAL_DATA_VARS) - _ATM_PROFILE_VARS - _GRID_VARS)
+    | frozenset(schema.OPTIONAL_COORDS)
+    | frozenset({"group", "frequency_dense"})
+)
+_KNOWN_FIT_ATTRS: frozenset[str] = frozenset(
+    {
+        "mode",
+        "group_duration_s",
+        "spillover_model",
+        "spillover_eta_coef",
+        "compression_fix",
+        "compression_gates",
+        "stage_b_tau_floor",
+        "pwv_grid_min_mm",
+        "pwv_grid_max_mm",
+        "pwv_grid_step_mm",
+    }
+)
+
 
 def _module_version(name: str) -> str:
     """Return the module's version, or a sentinel if import/lookup fails.
@@ -366,11 +401,39 @@ class TippingAnalysis:
         self._versions = _software_versions()
         ds.attrs["software_versions"] = json.dumps(self._versions)
         self._grids: dict[int, PwvGrid] = {}
+        self._atm_profile_request: tuple[str, str] | None = None
         self._fit_vars: set[Hashable] = set()
         self._fit_attrs: set[Hashable] = set()
         self._base_flag: np.ndarray | None = (
             ds["flag"].values.copy() if "flag" in ds.data_vars else None
         )
+
+    def _drop_vars(self, names: set[Hashable] | frozenset[str]) -> None:
+        """Delete *names* present on ``self._ds``, non-dim variables first."""
+        present = set(names) & set(self._ds.variables)
+        for name in sorted(present, key=lambda n: n in self._ds.dims):
+            del self._ds[name]
+
+    def _clear_fit_outputs(self) -> None:
+        """Drop stale Stage-A/B/C/cloud vars and attrs and reset ``_mode``."""
+        self._drop_vars(self._fit_vars | _KNOWN_FIT_VARS)
+        for key in self._fit_attrs | _KNOWN_FIT_ATTRS:
+            self._ds.attrs.pop(key, None)
+        self._fit_vars.clear()
+        self._fit_attrs.clear()
+        self._mode = None
+
+    def _clear_atm_grids(self) -> None:
+        """Drop cached per-scan grids and their provenance vars."""
+        self._grids.clear()
+        self._drop_vars(_GRID_VARS)
+
+    def _clear_atm_profile(self) -> None:
+        """Drop attached atmospheric profile / cloud-cover vars and attrs."""
+        self._drop_vars(_ATM_PROFILE_VARS)
+        for key in _ATM_PROFILE_ATTRS:
+            self._ds.attrs.pop(key, None)
+        self._atm_profile_request = None
 
     @classmethod
     def from_path(
@@ -402,9 +465,10 @@ class TippingAnalysis:
     ) -> None:
         """Flag samples in place, before any profile fetch or fit.
 
-        Idempotent: restores ``ds['flag']`` to the reader baseline and clears
-        stale ``shadow_tolerance_m`` / ``drive_settle_s`` attrs before
-        applying the requested flags.
+        Idempotent: restores ``ds['flag']`` to the reader baseline, clears
+        stale ``shadow_tolerance_m`` / ``drive_settle_s`` attrs, and
+        invalidates any prior fit outputs (resetting ``result`` until
+        ``fit()`` is re-run).
 
         `online`, `file`, `shadow`, `shadow_tolerance`, `drive` and
         `drive_settle_s` select as the `flags_online`, `flags_file`,
@@ -413,6 +477,7 @@ class TippingAnalysis:
         """
         from tipopac import flags
 
+        self._clear_fit_outputs()
         if self._base_flag is not None and "flag" in self._ds.data_vars:
             self._ds["flag"] = self._ds["flag"].copy(data=self._base_flag.copy())
         self._ds.attrs.pop("shadow_tolerance_m", None)
@@ -434,10 +499,12 @@ class TippingAnalysis:
         source: str = "open-meteo",
         afgl_climatology: str = "auto",
     ) -> None:
-        """Fetch the atmospheric profile once and attach it to the dataset.
+        """Fetch the atmospheric profile and attach it to the dataset.
 
-        Idempotent: re-running on a dataset that already has
-        ``atm_pressure`` is a no-op.
+        Idempotent for identical ``(source, afgl_climatology)``: re-running
+        with the same parameters when ``atm_pressure`` is already present is
+        a no-op. Calling again with different ``(source, afgl_climatology)``
+        replaces the profile and invalidates cached grids and fit outputs.
 
         Adds ``atm_pressure(scan, atm_level)``, ``atm_temperature(scan,
         atm_level)``, ``atm_h2o_vmr(scan, atm_level)``,
@@ -452,11 +519,22 @@ class TippingAnalysis:
         ``afgl_climatology``:
             ``"auto"`` (default) picks summer/winter from the obs month.
         """
-        if "atm_pressure" in self._ds.data_vars:
+        request = (source, afgl_climatology)
+        if (
+            "atm_pressure" in self._ds.data_vars
+            and self._atm_profile_request == request
+        ):
             return
+        if source not in ("open-meteo", "afgl"):
+            raise ValueError(f"unknown atmospheric profile source: {source!r}")
+
         from tipopac.atmosphere import attach_profile
 
+        self._clear_fit_outputs()
+        self._clear_atm_grids()
+        self._clear_atm_profile()
         attach_profile(self._ds, source=source, afgl_climatology=afgl_climatology)
+        self._atm_profile_request = request
 
     def build_atm_grids(
         self,
@@ -471,7 +549,8 @@ class TippingAnalysis:
         [`fetch_atm_profile`][tipopac.TippingAnalysis.fetch_atm_profile]
         with defaults if the profile
         is not yet on the dataset. Populates ``self._grids[scan_id] =
-        PwvGrid`` for every scan and writes the ``pwv_profile_source(scan,)``
+        PwvGrid`` for every scan, invalidates any prior fit outputs, and
+        writes the ``pwv_profile_source(scan,)``
         and ``pwv_model(scan,)`` data vars for provenance. The grids feed
         Stage A's ``T_mean`` and the Stage-B anchor (design.md §6).
         ``n_workers`` sizes the am thread pool; ``None`` or ``≤ 1``
@@ -481,6 +560,8 @@ class TippingAnalysis:
 
         from tipopac.atmgrid import build_pwv_grid
 
+        self._clear_fit_outputs()
+        self._clear_atm_grids()
         if "atm_pressure" not in self._ds.data_vars:
             self.fetch_atm_profile()
 
@@ -607,11 +688,7 @@ class TippingAnalysis:
         if not self._grids:
             self.build_atm_grids(n_workers=n_workers)
 
-        stale = self._fit_vars & set(self._ds.variables)
-        for name in sorted(stale, key=lambda n: n in self._ds.dims):
-            del self._ds[name]
-        for key in self._fit_attrs:
-            self._ds.attrs.pop(key, None)
+        self._clear_fit_outputs()
         vars_before = set(self._ds.variables)
         attrs_before = set(self._ds.attrs)
         try:
@@ -624,8 +701,8 @@ class TippingAnalysis:
                 min_airmass_span=min_airmass_span,
             )
         finally:
-            self._fit_vars = set(self._ds.variables) - vars_before
-            self._fit_attrs = set(self._ds.attrs) - attrs_before
+            self._fit_vars |= set(self._ds.variables) - vars_before
+            self._fit_attrs |= set(self._ds.attrs) - attrs_before
 
     def _run_fit(
         self,

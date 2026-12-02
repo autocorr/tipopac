@@ -272,9 +272,16 @@ def test_parse_command_antenna_less_flags_all_antennas() -> None:
         )
 
 
-def test_parse_command_malformed_antenna_returns_none() -> None:
-    """An antenna value running into the next field drops the command."""
-    cmd = "antenna= timerange='2021/02/01/00:00:00~2021/02/01/00:05:00'"
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "antenna=ea01timerange='2021/02/01/00:00:00~2021/02/01/00:05:00'",
+        "antenna=ea01=ea02 timerange='2021/02/01/00:00:00~2021/02/01/00:05:00'",
+        "antenna=ea01' timerange='2021/02/01/00:00:00~2021/02/01/00:05:00'",
+    ],
+)
+def test_parse_command_malformed_antenna_returns_none(cmd: str) -> None:
+    """An antenna value running into the next field or carrying stray quotes drops the command."""
     assert _parse_command(cmd) is None
 
 
@@ -1061,3 +1068,215 @@ def test_ms_online_flags_closes_subtable_on_exception(
         apply(ds, online=True, file=None, shadow=False, drive=False)
 
     assert events == ["tb.open", "sub.close", "tb.close"]
+
+
+# ---------------------------------------------------------------------------
+# Phase 6.6: unified CASA key-value parser, cross-baselines, and '!' negation
+# ---------------------------------------------------------------------------
+
+
+def test_parse_spw_with_spaces_inside_quotes(tmp_path: Path) -> None:
+    """spw='0, 7' with spaces inside quotes parses and flags the matching spws."""
+    line = (
+        "antenna='ea01' spw='0, 7' timerange='1858/11/17/00:00:03~1858/11/17/00:00:05'"
+    )
+    parsed = _parse_user_line(line)
+    assert parsed is not None
+    assert parsed[0] == "ea01"
+    assert parsed[1] == "0, 7"
+
+    ds = _make_flag_ds()
+    flag_file = tmp_path / "flags.txt"
+    flag_file.write_text(line + "\n")
+    apply(ds, online=False, file=flag_file, shadow=False, drive=False)
+
+    flag = _flag_vals(ds)
+    assert flag[0, 0, 0, 0, 3:6].all()
+    assert flag[0, 0, 1, 0, 3:6].all()
+    assert not flag[0, 0, 2].any()
+    assert not flag[0, 1].any()
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_ant", "expected_spw"),
+    [
+        (
+            "antenna= timerange='2021/02/01/00:00:00~2021/02/01/00:05:00'",
+            "*",
+            "*",
+        ),
+        (
+            "spw= timerange='2021/02/01/00:00:00~2021/02/01/00:05:00'",
+            "*",
+            "*",
+        ),
+        (
+            "antenna= spw= timerange='2021/02/01/00:00:00~2021/02/01/00:05:00'",
+            "*",
+            "*",
+        ),
+        (
+            "timerange='2021/02/01/00:00:00~2021/02/01/00:05:00' antenna=",
+            "*",
+            "*",
+        ),
+        (
+            "antenna='ea01' timerange='2021/02/01/00:00:00~2021/02/01/00:05:00' spw=",
+            "ea01",
+            "*",
+        ),
+    ],
+)
+def test_parse_empty_unquoted_fields_as_wildcard(
+    text: str, expected_ant: str, expected_spw: str
+) -> None:
+    """Empty unquoted key= before whitespace or end-of-line maps to wildcard '*'."""
+    cmd = _parse_command(text)
+    assert cmd is not None
+    assert cmd[0] == expected_ant
+
+    user = _parse_user_line(text)
+    assert user is not None
+    assert user[0] == expected_ant
+    assert user[1] == expected_spw
+
+
+def test_parse_double_quoted_fields() -> None:
+    """Double-quoted antenna, spw, and timerange fields parse identically to single quotes."""
+    line = (
+        'antenna="ea01, ea05" spw="0, 1" '
+        'timerange="2021/02/01/00:00:00~2021/02/01/00:05:00"'
+    )
+    user = _parse_user_line(line)
+    assert user is not None
+    assert user[0] == "ea01,ea05"
+    assert user[1] == "0, 1"
+    assert user[3] > user[2]
+
+    cmd = _parse_command(
+        'antenna="ea14&&*" timerange="2021/02/01/00:00:00~2021/02/01/00:05:00"'
+    )
+    assert cmd is not None
+    assert cmd[0] == "ea14"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "timerange='2021/02/01/00:00:00~2021/02/01/00:05:00' antenna='ea01",
+        'timerange="2021/02/01/00:00:00~2021/02/01/00:05:00" antenna="ea01',
+        "timerange='2021/02/01/00:00:00~2021/02/01/00:05:00' spw='0",
+        'timerange="2021/02/01/00:00:00~2021/02/01/00:05:00" spw="0, 1',
+        "antenna='ea01' timerange='2021/02/01/00:00:00~2021/02/01/00:05:00",
+        "antenna='ea01 timerange='2021/02/01/00:00:00~2021/02/01/00:05:00'",
+        "antenna='ea01' spw='0, 1 timerange='2021/02/01/00:00:00~2021/02/01/00:05:00'",
+    ],
+)
+def test_parse_unclosed_quotes_rejected(line: str) -> None:
+    """Unclosed single or double quotes in antenna, spw, or timerange return None."""
+    assert _parse_user_line(line) is None
+
+
+@pytest.mark.parametrize(
+    ("ant_expr", "expected"),
+    [
+        ("ea01&", "ea01"),
+        ("ea01&*", "ea01"),
+        ("ea01&&*", "ea01"),
+        ("ea01&&ea01", "ea01"),
+        ("ea01&ea05", ""),
+        ("ea01&&ea05", ""),
+        ("ea01&ea01", ""),
+        ("ea01&ea05, ea05&&*", "ea05"),
+    ],
+)
+def test_antenna_autocorrelation_vs_cross_baseline_parsing(
+    ant_expr: str, expected: str
+) -> None:
+    """Only autocorrelation forms strip '&'; pure cross-baselines yield ''."""
+    cmd = f"antenna='{ant_expr}' timerange='2021/02/01/00:00:00~2021/02/01/00:05:00'"
+    parsed = _parse_command(cmd)
+    assert parsed is not None
+    assert parsed[0] == expected
+
+
+def test_ms_online_cross_baseline_skipped_silently(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Pure cross-baseline online FLAG_CMD rows are skipped silently with no flags."""
+    _stub_flag_cmd(
+        monkeypatch,
+        ["antenna='ea01&ea05' timerange='1858/11/17/00:00:03~1858/11/17/00:00:06'"],
+    )
+    ds = _ms_flag_ds(tmp_path)
+
+    with caplog.at_level(logging.WARNING, logger="tipopac.flags"):
+        apply(ds, online=True, file=None, shadow=False, drive=False)
+
+    assert not ds["flag"].values.any()
+    assert not [r for r in caplog.records if r.name == "tipopac.flags"]
+
+
+def test_user_file_cross_baseline_warns_and_flags_nothing(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Pure cross-baseline selections in user flag files warn and flag nothing."""
+    ds = _make_flag_ds()
+    flag_file = tmp_path / "flags.txt"
+    flag_file.write_text(
+        "antenna='ea01&ea05' timerange='1858/11/17/00:00:03~1858/11/17/00:00:06'\n"
+    )
+    with caplog.at_level(logging.WARNING, logger="tipopac.flags"):
+        apply(ds, online=False, file=flag_file, shadow=False, drive=False)
+
+    assert not ds["flag"].values.any()
+    assert any("cross-baseline" in rec.getMessage() for rec in caplog.records)
+
+
+@pytest.mark.parametrize(
+    "ant_expr",
+    [
+        "!ea01",
+        "!ea01&&*",
+        "ea01,!ea05",
+        "*, !ea01",
+        "-1, !ea01",
+        "*, ea01&&&",
+        ",",
+        " , , ",
+    ],
+)
+def test_antenna_negation_rejected(ant_expr: str) -> None:
+    """Negated or malformed antenna lists (even after '*') are rejected (return None)."""
+    cmd = f"antenna='{ant_expr}' timerange='2021/02/01/00:00:00~2021/02/01/00:05:00'"
+    assert _parse_command(cmd) is None
+    assert _parse_user_line(cmd) is None
+
+
+def test_antenna_negation_warns_in_online_and_user_flags(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """'!' antenna negation emits a warning and sets no flags in both paths."""
+    line = "antenna='!ea01' timerange='1858/11/17/00:00:03~1858/11/17/00:00:06'"
+
+    # Online path
+    _stub_flag_cmd(monkeypatch, [line])
+    ds_online = _ms_flag_ds(tmp_path)
+    with caplog.at_level(logging.WARNING, logger="tipopac.flags"):
+        apply(ds_online, online=True, file=None, shadow=False, drive=False)
+    assert not ds_online["flag"].values.any()
+    assert "Dropped 1 of 1" in caplog.text
+
+    # User flag file path
+    caplog.clear()
+    ds_user = _make_flag_ds()
+    flag_file = tmp_path / "neg_flags.txt"
+    flag_file.write_text(line + "\n")
+    with caplog.at_level(logging.WARNING, logger="tipopac.flags"):
+        apply(ds_user, online=False, file=flag_file, shadow=False, drive=False)
+    assert not ds_user["flag"].values.any()
+    assert "Could not parse user flag line" in caplog.text

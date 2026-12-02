@@ -9,10 +9,13 @@ import numpy as np
 import pytest
 import xarray as xr
 
+from tipopac import atmosphere as _atm_module
 from tipopac import schema
 from tipopac.atmosphere import attach_profile
 from tipopac.timeutils import MJD_UNIX_EPOCH as _MJD_UNIX_EPOCH
 from tipopac.timeutils import mjd_s_to_unix_s as _mjd_s_to_unix_s
+
+_REAL_FETCH_CLOUD_COVER = _atm_module._fetch_cloud_cover
 
 
 # ---------------------------------------------------------------------------
@@ -823,3 +826,232 @@ def test_fetch_cloud_cover_live() -> None:
     assert cover.shape == (hour_unix_s.size, 4)
     assert np.nanmax(cover) <= 1.0
     assert meta["model"] == "gfs_global"
+
+
+# ---------------------------------------------------------------------------
+# Phase 6.4: partial-day recent-archive fallback (upper-air & cloud cover)
+# ---------------------------------------------------------------------------
+
+
+def _make_recent_ds(days_ago: int, hour_utc: int = 20) -> tuple[xr.Dataset, float, str]:
+    """Return a 1-scan dataset at ``days_ago`` UTC date and ``hour_utc``:00Z."""
+    ds = _make_fitted_ds(n_scan=1, freqs_Hz=[22.2e9])
+    target_dt = datetime.now(tz=timezone.utc).replace(
+        hour=hour_utc, minute=0, second=0, microsecond=0
+    ) - timedelta(days=days_ago)
+    t_unix = target_dt.timestamp()
+    t_mjd_s = t_unix + _MJD_UNIX_EPOCH * 86400.0
+    ds = ds.assign_coords(
+        scan_time_start=(("scan",), np.array([t_mjd_s], dtype=np.float64)),
+        scan_time_end=(("scan",), np.array([t_mjd_s + 90.0], dtype=np.float64)),
+    )
+    return ds, t_unix, target_dt.strftime("%Y-%m-%d")
+
+
+def test_attach_profile_partial_day_recent_archive_retries_forecast(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Partial-day recent archive (morning finite, evening scan NaN) retries /v1/forecast."""
+    import astropy.units as u
+
+    import tipopac.atmosphere as atm_mod
+    from tipopac.atmosphere import _OM_ARCHIVE_URL, _OM_FORECAST_URL
+
+    ds, t_scan_unix, _date_str = _make_recent_ds(days_ago=1, hour_utc=20)
+    hour_unix_s = np.array([t_scan_unix - 12 * 3600.0, t_scan_unix])
+    called_urls: list[str] = []
+
+    def _fake_fetch_url(lat, lon, date_start, date_end, url):
+        called_urls.append(url)
+        pressure = np.array([800.0, 500.0]) * u.hPa
+        if url == _OM_ARCHIVE_URL:
+            # Morning (hour 0) finite, evening scan (hour 1) all-NaN -> passes
+            # np.any(np.isfinite) in _fetch_open_meteo_url, fails per-scan check.
+            temperature = np.array([[280.0, 240.0], [np.nan, np.nan]]) * u.K
+            h2o_vmr = (
+                np.array([[1e-3, 1e-5], [np.nan, np.nan]]) * u.dimensionless_unscaled
+            )
+        else:
+            temperature = np.array([[280.0, 240.0], [285.0, 245.0]]) * u.K
+            h2o_vmr = (
+                np.array([[1e-3, 1e-5], [1.2e-3, 1.5e-5]]) * u.dimensionless_unscaled
+            )
+        return pressure, temperature, h2o_vmr, hour_unix_s, {"endpoint": url}
+
+    monkeypatch.setattr(atm_mod, "_fetch_open_meteo_url", _fake_fetch_url)
+
+    attach_profile(ds, source="open-meteo", afgl_climatology="midlatitude_winter")
+
+    assert called_urls == [_OM_ARCHIVE_URL, _OM_FORECAST_URL]
+    assert ds.attrs["atm_profile_source"] == "open_meteo"
+    assert json.loads(ds.attrs["open_meteo_query"])["endpoint"] == _OM_FORECAST_URL
+    p_Pa = ds["atm_pressure"].values[0]
+    keep = np.isfinite(p_Pa)
+    assert np.all(np.isfinite(ds["atm_temperature"].values[0][keep]))
+    assert np.all(np.isfinite(ds["atm_h2o_vmr"].values[0][keep]))
+
+
+def test_attach_profile_partial_day_old_archive_falls_back_to_afgl(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Partial-day archive NaN older than 2 days does not retry /v1/forecast."""
+    import astropy.units as u
+
+    import tipopac.atmosphere as atm_mod
+    from tipopac.atmosphere import _OM_ARCHIVE_URL
+
+    ds, t_scan_unix, _date_str = _make_recent_ds(days_ago=10, hour_utc=20)
+    hour_unix_s = np.array([t_scan_unix - 12 * 3600.0, t_scan_unix])
+    called_urls: list[str] = []
+
+    def _fake_fetch_url(lat, lon, date_start, date_end, url):
+        called_urls.append(url)
+        pressure = np.array([800.0, 500.0]) * u.hPa
+        temperature = np.array([[280.0, 240.0], [np.nan, np.nan]]) * u.K
+        h2o_vmr = np.array([[1e-3, 1e-5], [np.nan, np.nan]]) * u.dimensionless_unscaled
+        return pressure, temperature, h2o_vmr, hour_unix_s, {"endpoint": url}
+
+    monkeypatch.setattr(atm_mod, "_fetch_open_meteo_url", _fake_fetch_url)
+
+    attach_profile(ds, source="open-meteo", afgl_climatology="midlatitude_winter")
+
+    assert called_urls == [_OM_ARCHIVE_URL]
+    assert ds.attrs["atm_profile_source"] == "afgl_midlatitude_winter"
+    assert "open_meteo_query" not in ds.attrs
+
+
+def test_attach_profile_partial_day_recent_archive_forecast_failure_falls_back_to_afgl(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If the forecast fallback on a recent partial-day archive also fails, fall back to AFGL."""
+    import astropy.units as u
+
+    import tipopac.atmosphere as atm_mod
+    from tipopac.atmosphere import _OM_ARCHIVE_URL, _OM_FORECAST_URL
+
+    ds, t_scan_unix, _date_str = _make_recent_ds(days_ago=1, hour_utc=20)
+    hour_unix_s = np.array([t_scan_unix - 12 * 3600.0, t_scan_unix])
+    called_urls: list[str] = []
+
+    def _fake_fetch_url(lat, lon, date_start, date_end, url):
+        called_urls.append(url)
+        if url == _OM_ARCHIVE_URL:
+            pressure = np.array([800.0, 500.0]) * u.hPa
+            temperature = np.array([[280.0, 240.0], [np.nan, np.nan]]) * u.K
+            h2o_vmr = (
+                np.array([[1e-3, 1e-5], [np.nan, np.nan]]) * u.dimensionless_unscaled
+            )
+            return pressure, temperature, h2o_vmr, hour_unix_s, {"endpoint": url}
+        raise RuntimeError("forecast unreachable")
+
+    monkeypatch.setattr(atm_mod, "_fetch_open_meteo_url", _fake_fetch_url)
+
+    attach_profile(ds, source="open-meteo", afgl_climatology="midlatitude_winter")
+
+    assert called_urls == [_OM_ARCHIVE_URL, _OM_FORECAST_URL]
+    assert ds.attrs["atm_profile_source"] == "afgl_midlatitude_winter"
+    assert "open_meteo_query" not in ds.attrs
+
+
+@pytest.mark.parametrize("archive_mode", ["error", "all_nan"])
+def test_fetch_cloud_cover_recent_archive_retries_forecast(
+    monkeypatch: pytest.MonkeyPatch, archive_mode: str
+) -> None:
+    """Recent archive cloud-cover error or all-NaN retries _OM_FORECAST_URL once."""
+    import tipopac.atmosphere as atm_mod
+    from tipopac.atmosphere import (
+        _OM_ARCHIVE_URL,
+        _OM_FORECAST_URL,
+        _VLA_LAT,
+        _VLA_LON,
+    )
+
+    called_urls: list[str] = []
+    hour_unix_s = np.array([1000.0, 4600.0])
+
+    def _fake_cloud_url(lat, lon, date_start, date_end, url):
+        called_urls.append(url)
+        if url == _OM_ARCHIVE_URL:
+            if archive_mode == "error":
+                raise RuntimeError("archive lag")
+            return hour_unix_s, np.full((2, 4), np.nan), {"endpoint": url}
+        return (
+            hour_unix_s,
+            np.array([[0.2, 0.1, 0.1, 0.0], [0.4, 0.2, 0.2, 0.1]]),
+            {"endpoint": url},
+        )
+
+    monkeypatch.setattr(atm_mod, "_fetch_cloud_cover", _REAL_FETCH_CLOUD_COVER)
+    monkeypatch.setattr(atm_mod, "_fetch_cloud_cover_url", _fake_cloud_url)
+
+    date_str = (datetime.now(tz=timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
+    _ts, cover, meta = atm_mod._fetch_cloud_cover(
+        _VLA_LAT, _VLA_LON, date_str, date_str
+    )
+    assert called_urls == [_OM_ARCHIVE_URL, _OM_FORECAST_URL]
+    assert meta["endpoint"] == _OM_FORECAST_URL
+    assert np.all(np.isfinite(cover))
+
+
+def test_fetch_cloud_cover_old_archive_failure_does_not_retry_forecast(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Archive cloud-cover error older than 2 days does not retry /v1/forecast."""
+    import tipopac.atmosphere as atm_mod
+    from tipopac.atmosphere import _OM_ARCHIVE_URL, _VLA_LAT, _VLA_LON
+
+    called_urls: list[str] = []
+
+    def _fake_cloud_url(lat, lon, date_start, date_end, url):
+        called_urls.append(url)
+        raise RuntimeError("archive down")
+
+    monkeypatch.setattr(atm_mod, "_fetch_cloud_cover", _REAL_FETCH_CLOUD_COVER)
+    monkeypatch.setattr(atm_mod, "_fetch_cloud_cover_url", _fake_cloud_url)
+
+    date_str = (datetime.now(tz=timezone.utc) - timedelta(days=10)).strftime("%Y-%m-%d")
+    with pytest.raises(RuntimeError, match="archive down"):
+        atm_mod._fetch_cloud_cover(_VLA_LAT, _VLA_LON, date_str, date_str)
+    assert called_urls == [_OM_ARCHIVE_URL]
+
+
+def test_attach_profile_cloud_cover_partial_day_recent_archive_retries_forecast(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Partial-day recent archive cloud cover (NaN at scan hour) retries /v1/forecast."""
+    import astropy.units as u
+
+    import tipopac.atmosphere as atm_mod
+    from tipopac.atmosphere import _OM_ARCHIVE_URL, _OM_FORECAST_URL
+
+    ds, t_scan_unix, _date_str = _make_recent_ds(days_ago=1, hour_utc=20)
+    hour_unix_s = np.array([t_scan_unix - 12 * 3600.0, t_scan_unix])
+    cloud_urls: list[str] = []
+
+    def _fake_om_fetch(lat, lon, date_start, date_end):
+        return (
+            np.array([800.0, 500.0]) * u.hPa,
+            np.array([[280.0, 240.0], [285.0, 245.0]]) * u.K,
+            np.array([[1e-3, 1e-5], [1.2e-3, 1.5e-5]]) * u.dimensionless_unscaled,
+            hour_unix_s,
+            {"endpoint": _OM_FORECAST_URL},
+        )
+
+    def _fake_cloud_url(lat, lon, date_start, date_end, url):
+        cloud_urls.append(url)
+        if url == _OM_ARCHIVE_URL:
+            # Morning finite, evening scan hour NaN.
+            cover = np.array([[0.3, 0.1, 0.2, 0.0], [np.nan, np.nan, np.nan, np.nan]])
+        else:
+            cover = np.array([[0.3, 0.1, 0.2, 0.0], [0.7, 0.2, 0.5, 0.1]])
+        return hour_unix_s, cover, {"endpoint": url, "model": "gfs_global"}
+
+    monkeypatch.setattr(atm_mod, "_fetch_open_meteo", _fake_om_fetch)
+    monkeypatch.setattr(atm_mod, "_fetch_cloud_cover", _REAL_FETCH_CLOUD_COVER)
+    monkeypatch.setattr(atm_mod, "_fetch_cloud_cover_url", _fake_cloud_url)
+
+    attach_profile(ds, source="open-meteo")
+
+    assert cloud_urls == [_OM_ARCHIVE_URL, _OM_FORECAST_URL]
+    np.testing.assert_allclose(ds["cloud_cover"].values[0], [0.7, 0.2, 0.5, 0.1])
+    assert json.loads(ds.attrs["cloud_cover_query"])["endpoint"] == _OM_FORECAST_URL

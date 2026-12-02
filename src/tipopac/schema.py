@@ -312,15 +312,62 @@ def select_group(ds: xr.Dataset, group: int) -> xr.Dataset:
     return ds.isel(scan=scans).sel(group=[group])
 
 
+_SHARED_TAU_MODES: frozenset[str] = frozenset({"independent_tau_solve", "tcal_solve"})
+_PER_ANTENNA_MODES: frozenset[str] = frozenset({"independent_tau", "tau_per_antenna"})
+
+
+def _is_shared_tau(
+    ds: xr.Dataset,
+    tau_valid: xr.DataArray,
+    err_valid: xr.DataArray,
+    *,
+    rtol: float = 1e-6,
+) -> bool:
+    """Whether *ds* carries one broadcast joint τ rather than independent per-antenna fits.
+
+    Checks ``ds.attrs["mode"]`` first; when the mode attr is absent or unknown,
+    falls back to testing whether all contributing antennas in every ``(scan, spw)``
+    with ≥ 2 valid antennas carry identical ``(tau_zenith, tau_err)``.
+    """
+    mode = ds.attrs.get("mode")
+    if mode in _SHARED_TAU_MODES:
+        return True
+    if mode in _PER_ANTENNA_MODES:
+        return False
+
+    t_arr = tau_valid.transpose("scan", "spw", "antenna").values
+    e_arr = err_valid.transpose("scan", "spw", "antenna").values
+    comp = (np.isfinite(t_arr) & np.isfinite(e_arr)).sum(axis=-1) >= 2
+    if not comp.any():
+        return False
+    t_c = t_arr[comp]
+    e_c = e_arr[comp]
+    return bool(
+        np.allclose(
+            np.nanmin(t_c, axis=-1), np.nanmax(t_c, axis=-1), rtol=rtol, atol=0.0
+        )
+        and np.allclose(
+            np.nanmin(e_c, axis=-1), np.nanmax(e_c, axis=-1), rtol=rtol, atol=0.0
+        )
+    )
+
+
 def antenna_weighted_tau(
     ds: xr.Dataset, *, only_success: bool = False
 ) -> tuple[xr.DataArray, xr.DataArray]:
-    """Return the 1/σ² antenna-weighted `(tau, err)`, both dims `(scan, spw)`.
+    """Return the antenna-reduced ``(tau, err)``, both dims ``(scan, spw)``.
 
     The canonical reduction over the antenna axis — opacity is a property of
     the sky, not of an antenna, so every consumer that collapses antennas
-    (the measured-τ table, the τ-vs-frequency overlay, the TOpac caltable)
-    must route through this rather than averaging by hand.
+    (the measured-τ table, the τ-vs-frequency overlay, the TOpac caltable,
+    cloud diagnostics) must route through this rather than averaging by hand.
+
+    For independent per-antenna fits, this is the 1/σ² inverse-variance mean.
+    For shared-τ global fits (``mode`` in ``("independent_tau_solve",
+    "tcal_solve")``, or antenna-degenerate ``(tau_zenith, tau_err)`` when
+    ``mode`` is absent), the broadcast copies represent one joint fit rather
+    than K independent measurements, so the joint ``(tau, err)`` is returned
+    without deflating ``err`` by √K.
 
     Cells with non-finite or non-positive τ (such as boundary-clamped
     ``tau_zenith == 0``) or non-positive σ carry zero weight; when
@@ -328,14 +375,17 @@ def antenna_weighted_tau(
     with ``fit_success == False`` are also excluded. A ``(scan, spw)`` with
     no contributing antenna yields NaN in both outputs.
     """
-    tau = ds["tau_zenith"]
-    err = ds["tau_err"]
-    keep = tau > 0.0
+    tau = ds["tau_zenith"].astype(np.float64)
+    err = ds["tau_err"].astype(np.float64)
+    keep = np.isfinite(tau) & (tau > 0.0) & np.isfinite(err) & (err > 0.0)
     if only_success and "fit_success" in ds.data_vars:
         keep = keep & ds["fit_success"]
-    tau_mean, err_mean = inverse_variance_mean(
-        tau.where(keep), err.where(keep), dim="antenna"
-    )
+    tau_valid = tau.where(keep)
+    err_valid = err.where(keep)
+    tau_mean, err_mean = inverse_variance_mean(tau_valid, err_valid, dim="antenna")
+    if _is_shared_tau(ds, tau_valid, err_valid):
+        n_valid = keep.sum(dim="antenna").astype(np.float64)
+        err_mean = err_mean * np.sqrt(n_valid.where(n_valid > 0.0))
     return tau_mean.transpose("scan", "spw"), err_mean.transpose("scan", "spw")
 
 

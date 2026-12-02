@@ -131,3 +131,36 @@ def test_measured_opacity_table_excludes_clamped_zero_tau() -> None:
     scan4_20ghz = next(r for r in rows if r[0] == 4 and r[1] == 6)
     assert scan4_20ghz[4] == pytest.approx(0.20, rel=1e-6)
     assert not any(r[0] == 10 and r[1] == 5 for r in rows)
+
+
+@pytest.mark.parametrize("mode", ["tcal_solve", "independent_tau_solve"])
+def test_measured_opacity_table_shared_tau_preserves_joint_err(mode: str) -> None:
+    """Shared-τ modes emit the joint tau_err without √N or √(N+M) deflation."""
+    n_ant = 6
+    tau_val = 0.05
+    err_val = 0.002
+    tau = np.full((1, n_ant, 1), tau_val, dtype=np.float32)
+    err = np.full((1, n_ant, 1), err_val, dtype=np.float32)
+    err[0, 4:, 0] = np.nan  # 4 live + 2 dead antennas
+    fit_success = np.array([[[True], [True], [True], [True], [False], [False]]])
+
+    ds = xr.Dataset(
+        data_vars={
+            "tau_zenith": (("scan", "antenna", "spw"), tau),
+            "tau_err": (("scan", "antenna", "spw"), err),
+            "fit_success": (("scan", "antenna", "spw"), fit_success),
+        },
+        coords={
+            "scan": np.array([4], dtype=np.intp),
+            "antenna": np.array([f"ea{i + 1:02d}" for i in range(n_ant)], dtype="U4"),
+            "spw": np.array([5], dtype=np.intp),
+            "frequency": (("spw",), np.array([22e9], dtype=np.float64)),
+            "band": (("spw",), np.array(["K"], dtype="U4")),
+        },
+        attrs={"mode": mode},
+    )
+
+    _, rows = measured_opacity_table(ds)
+    assert len(rows) == 1
+    assert rows[0][4] == pytest.approx(tau_val, rel=1e-6)
+    assert rows[0][5] == pytest.approx(err_val, rel=1e-6)

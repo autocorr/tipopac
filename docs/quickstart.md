@@ -74,7 +74,7 @@ pipeline calls under `if __name__ == "__main__":`; notebooks need no guard.
 | `compression_fix` | Correct the power-law compression of the switched difference, per tip, before Tsys is formed. Default `True`. |
 | `group_duration_s` | Stage-B time-grouping window in seconds. Default `7200.0`; `None` fits one PWV over all scans. |
 | `min_airmass_span` | Minimum airmass leverage a cell needs before Stage C reports a Tcal. Default `0.3`. |
-| `n_workers` | Process-pool size for the am grid build and the Stage-A fit. `None` runs both serially. |
+| `n_workers` | Worker pool size for the am grid build (`ThreadPoolExecutor`) and the Stage-A fit (process pool). `None` runs both serially. |
 | `output_dir` | Where artifacts are written; `None` for compute-only. |
 | `plot_elevation_curves` | Also write one elevation (tipping) curve per fitted `(scan, antenna, spw)`. Default `False`, for speed and size. |
 | `caltable_opacity` / `caltable_tcal` | CASA caltables. Default `True`, for MS and SDM input alike. |

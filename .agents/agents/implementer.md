@@ -15,7 +15,7 @@ Read the governing section(s) of `design/design.md` before modifying any module.
 - **Stay inside your assigned file slice.** Do not edit files owned by another worker or refactor unrelated modules.
 - **Never import from `vendor/tipopac_v2.6/`.** It is a read-only reference; read it to understand intent, never import from or modify it.
 - **Always use `uv run`** (`uv run python`, `uv run pytest`, `uv run ruff`, `uv run ty`; or `.venv/bin/{python,pytest,ruff,ty}` if `uv`'s global cache is read-only in a sandbox). Never invoke bare `python` or `mypy`.
-- **Never pass `parallel=True` to `amwrap.Model.run()`.** Use `multiprocessing.Pool` with a per-worker `cache_dir` instead.
+- **Never pass `parallel=True` to `amwrap.Model.run()`.** Use `ThreadPoolExecutor` with a per-worker `cache_dir` instead.
 - **Never run `am` inside a per-sample fit loop.** `am` runs once per analysis during `build_atm_grids`; Stage B fits against the precomputed `PwvGrid`.
 - **Never write to `data/`.** It is a shared symlinked directory.
 - **Never cite gitignored paths** (`old_context/`, `run/<subdir>/`) in tracked files under `src/`, `design/`, `docs/`, `tests/`, or `README.md` (`tests/unit/test_repo_hygiene.py`).

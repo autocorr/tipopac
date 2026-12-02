@@ -20,9 +20,15 @@ from tipopac.anchor import (
     attach_stage_b,
     compute_t_mean_grid,
     pwv_at_bound,
+    pwv_grid_bounds,
     write_am_curve,
 )
-from tipopac.atmgrid import PwvGrid
+from tipopac.atmgrid import (
+    DEFAULT_PWV_MAX_MM,
+    DEFAULT_PWV_MIN_MM,
+    DEFAULT_PWV_STEP_MM,
+    PwvGrid,
+)
 from tipopac.physics import k2nt
 
 from tests.factories import make_pwv_grid
@@ -569,3 +575,224 @@ def test_attach_stage_b_preserves_shared_pwv_under_tcal_solve(mode: str) -> None
     np.testing.assert_array_equal(ds["pwv"].values[0], ds["pwv"].values[0, 0])
     np.testing.assert_array_equal(ds["pwv_err"].values[0], ds["pwv_err"].values[0, 0])
     np.testing.assert_allclose(ds["pwv"].values[0], pwv_true, atol=0.05)
+
+
+@pytest.mark.parametrize("mode", ["tcal_solve", "independent_tau_solve"])
+def test_attach_stage_b_shared_mode_handles_nan_tau_err_on_screened_out_antenna(
+    mode: str,
+) -> None:
+    """Shared-τ modes stay broadcast-equal when screened-out antennas carry NaN tau_err."""
+    grid = make_pwv_grid()
+    pwv_true = 5.5
+    freqs = np.array([22e9, 25e9, 28e9])
+    tau_true, _ = grid.lookup(pwv_true, freqs)
+
+    # 3 antennas, 3 spws: spw 0 has ant2 screened out (tau_err=NaN, too_few_samples),
+    # spw 2 is all-failed (all-NaN tau_err) to ensure zero all-NaN warnings.
+    tau_z = np.broadcast_to(tau_true, (1, 3, 3)).astype(np.float32).copy()
+    tau_err = np.full((1, 3, 3), 1e-3, dtype=np.float32)
+    fit_success = np.ones((1, 3, 3), dtype=bool)
+    fit_reason = np.full((1, 3, 3), "ok", dtype=object)
+
+    tau_err[0, 2, 0] = np.nan
+    fit_success[0, 2, 0] = False
+    fit_reason[0, 2, 0] = "too_few_samples"
+
+    tau_z[0, :, 2] = np.nan
+    tau_err[0, :, 2] = np.nan
+    fit_success[0, :, 2] = False
+    fit_reason[0, :, 2] = "fit_failed"
+
+    ds = xr.Dataset(
+        {
+            "tau_zenith": (("scan", "antenna", "spw"), tau_z),
+            "tau_err": (("scan", "antenna", "spw"), tau_err),
+            "fit_success": (("scan", "antenna", "spw"), fit_success),
+            "fit_reason": (("scan", "antenna", "spw"), fit_reason),
+        },
+        coords={
+            "scan_time_start": (("scan",), np.array([0.0])),
+            "scan_time_end": (("scan",), np.array([600.0])),
+            "band": (("spw",), np.array(["K", "K", "Ka"], dtype="U4")),
+        },
+        attrs={"mode": mode},
+    )
+    attach_stage_b(ds, {0: grid}, freqs, group_duration_s=None)
+
+    np.testing.assert_array_equal(ds["pwv"].values[0], ds["pwv"].values[0, 0])
+    np.testing.assert_array_equal(ds["pwv_err"].values[0], ds["pwv_err"].values[0, 0])
+    np.testing.assert_allclose(ds["pwv"].values[0], pwv_true, atol=0.05)
+
+
+def _make_cx_pwv_grid() -> PwvGrid:
+    """Realistic C/X-band linear-in-PWV grid spanning 1–50 mm over 4–12 GHz."""
+    pwv = np.linspace(1.0, 50.0, 99)
+    freq = np.linspace(4e9, 12e9, 33)
+    dry = 0.0065 + 0.0005 * (freq[None, :] / 10e9)
+    wet_slope = 0.00025 * (freq[None, :] / 6e9) ** 2
+    tau = dry + pwv[:, None] * wet_slope
+    tb = 270.0 * (1.0 - np.exp(-tau))
+    return PwvGrid(pwv_mm=pwv, freq_Hz=freq, tau_z=tau, tb_z=tb, pwv_unscaled_mm=5.0)
+
+
+def test_attach_stage_b_low_band_cx_avoids_eddington_selection_bias() -> None:
+    """Explicit C/X runs keep positive low-SNR poorly_identified cells without 2σ upward bias."""
+    grid = _make_cx_pwv_grid()
+    pwv_true = 6.0
+    freqs = np.concatenate(
+        [np.linspace(4.5e9, 7.5e9, 8), np.linspace(8.5e9, 11.5e9, 8)]
+    )
+    bands = np.array(["C"] * 8 + ["X"] * 8, dtype="U4")
+    tau_true, _ = grid.lookup(pwv_true, freqs)
+
+    n_ant = 120
+    sigma_tau = 0.0055
+    rng = np.random.default_rng(2026)
+    tau_noisy = tau_true[None, None, :] + rng.normal(
+        0.0, sigma_tau, size=(1, n_ant, freqs.size)
+    )
+    # Bounded Stage A clamps negative slopes to 0.0.
+    tau_z = np.maximum(tau_noisy, 0.0).astype(np.float32)
+    tau_err = np.full_like(tau_z, sigma_tau, dtype=np.float32)
+    # Stage A marks cells with tau == 0 or sigma_tau / tau > 0.5 as poorly_identified.
+    ok = (tau_z > 0.0) & (tau_err / np.maximum(tau_z, 1e-9) <= 0.5)
+    # Confirm most cells genuinely fail the 2σ SNR cut (the low-band regime).
+    assert float(ok.mean()) < 0.5
+    fit_reason = np.where(ok, "ok", "poorly_identified").astype(object)
+
+    ds = xr.Dataset(
+        {
+            "tau_zenith": (("scan", "antenna", "spw"), tau_z),
+            "tau_err": (("scan", "antenna", "spw"), tau_err),
+            "fit_success": (("scan", "antenna", "spw"), ok),
+            "fit_reason": (("scan", "antenna", "spw"), fit_reason),
+        },
+        coords={
+            "scan_time_start": (("scan",), np.array([0.0])),
+            "scan_time_end": (("scan",), np.array([600.0])),
+            "band": (("spw",), bands),
+        },
+    )
+    attach_stage_b(ds, {0: grid}, freqs, group_duration_s=None)
+
+    pwv_vals = ds["pwv"].values[0]
+    assert np.all(np.isfinite(pwv_vals))
+    # Unconditional fit_success masking biases median PWV above ~20 mm; retaining
+    # positive interior poorly_identified cells keeps median close to truth.
+    median_pwv = float(np.median(pwv_vals))
+    assert abs(median_pwv - pwv_true) < 3.0, (
+        f"C/X median PWV={median_pwv:.2f} mm biased away from {pwv_true:.2f} mm"
+    )
+
+
+def test_attach_stage_b_low_band_excludes_clamped_nan_err_and_hard_failed() -> None:
+    """Even on C/X bands, clamped, NaN-error, and hard-failed cells are excluded."""
+    grid = _make_cx_pwv_grid()
+    pwv_true = 8.0
+    freqs = np.linspace(4.5e9, 11.5e9, 10)
+    bands = np.array(["C"] * 5 + ["X"] * 5, dtype="U4")
+    tau_true, _ = grid.lookup(pwv_true, freqs)
+
+    tau_z = tau_true[None, None, :].astype(np.float32).copy()
+    # Large tau_err so every interior cell has sigma_tau/tau > 0.5 (poorly_identified).
+    tau_err = np.full_like(tau_z, 0.02, dtype=np.float32)
+    fit_success = np.zeros_like(tau_z, dtype=bool)
+    fit_reason = np.full(tau_z.shape, "poorly_identified", dtype=object)
+
+    # Inject every forbidden failure mode on low-band SPWs 0..4:
+    tau_z[0, 0, 0] = 0.0  # lower-bound clamped
+    tau_z[0, 0, 1] = np.float32(1.0 - 1e-6)  # upper-bound clamped (float32)
+    tau_z[0, 0, 2] = 0.5  # high_chi2 hard failure with corrupted finite tau
+    fit_reason[0, 0, 2] = "high_chi2"
+    tau_z[0, 0, 3] = 0.5  # fit_failed hard failure with corrupted finite tau
+    fit_reason[0, 0, 3] = "fit_failed"
+    tau_z[0, 0, 4] = 0.5  # non-finite error
+    tau_err[0, 0, 4] = np.nan
+
+    ds = xr.Dataset(
+        {
+            "tau_zenith": (("scan", "antenna", "spw"), tau_z),
+            "tau_err": (("scan", "antenna", "spw"), tau_err),
+            "fit_success": (("scan", "antenna", "spw"), fit_success),
+            "fit_reason": (("scan", "antenna", "spw"), fit_reason),
+        },
+        coords={
+            "scan_time_start": (("scan",), np.array([0.0])),
+            "scan_time_end": (("scan",), np.array([600.0])),
+            "band": (("spw",), bands),
+        },
+    )
+    attach_stage_b(ds, {0: grid}, freqs, group_duration_s=None)
+    np.testing.assert_allclose(ds["pwv"].values[0, 0], pwv_true, atol=0.1)
+
+
+def test_pwv_at_bound_respects_custom_bounds_and_step() -> None:
+    """Custom grid min/max/step override the default 1–50 mm / 0.5 mm bounds."""
+    pwv = np.array([1.0, 1.5, 1.6, 5.0, 9.4, 9.5, 10.0, np.nan])
+    np.testing.assert_array_equal(
+        pwv_at_bound(pwv, pwv_min_mm=1.0, pwv_max_mm=10.0, pwv_step_mm=0.5),
+        [True, True, False, False, False, True, True, False],
+    )
+    np.testing.assert_array_equal(
+        pwv_at_bound(
+            np.array([2.5, 3.1, 47.9, 48.5]),
+            pwv_min_mm=1.0,
+            pwv_max_mm=50.0,
+            pwv_step_mm=2.0,
+        ),
+        [True, False, False, True],
+    )
+
+
+def test_pwv_grid_bounds_reads_attrs_and_falls_back_to_defaults() -> None:
+    """pwv_grid_bounds returns persisted attrs when present, defaults when absent."""
+    assert pwv_grid_bounds(xr.Dataset()) == (
+        DEFAULT_PWV_MIN_MM,
+        DEFAULT_PWV_MAX_MM,
+        DEFAULT_PWV_STEP_MM,
+    )
+    ds = xr.Dataset(
+        attrs={
+            "pwv_grid_min_mm": 0.5,
+            "pwv_grid_max_mm": 12.0,
+            "pwv_grid_step_mm": 1.0,
+        }
+    )
+    assert pwv_grid_bounds(ds) == (0.5, 12.0, 1.0)
+
+
+def test_attach_stage_b_persists_grid_bounds_and_warns_at_custom_ceiling(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """attach_stage_b persists actual grid bounds/step and warns at a custom 10 mm ceiling."""
+    grid = make_pwv_grid()  # 1–10 mm, 0.5 mm step
+    ds = _stage_b_dataset(grid, [9.8, 9.8])
+    with caplog.at_level(logging.WARNING, logger="tipopac.anchor"):
+        attach_stage_b(ds, {0: grid, 1: grid}, _GROUPED_FREQS, group_duration_s=None)
+
+    assert ds.attrs["pwv_grid_min_mm"] == pytest.approx(1.0)
+    assert ds.attrs["pwv_grid_max_mm"] == pytest.approx(10.0)
+    assert ds.attrs["pwv_grid_step_mm"] == pytest.approx(0.5)
+    assert any("1–10 mm search range" in rec.getMessage() for rec in caplog.records)
+
+
+def test_attach_stage_b_uses_custom_step_for_bound_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A 2 mm grid step flags PWV within 2 mm of the grid edge."""
+    pwv_axis = np.linspace(2.0, 20.0, 10)  # step = 2.0 mm
+    freq = np.linspace(10e9, 30e9, 41)
+    tau = pwv_axis[:, None] * (1.0 + 0.01 * freq[None, :] / 1e9) * 0.01
+    tb = 270.0 * (1.0 - np.exp(-tau))
+    grid = PwvGrid(
+        pwv_mm=pwv_axis, freq_Hz=freq, tau_z=tau, tb_z=tb, pwv_unscaled_mm=8.0
+    )
+
+    ds = _stage_b_dataset(grid, [18.5, 18.5])
+    with caplog.at_level(logging.WARNING, logger="tipopac.anchor"):
+        attach_stage_b(ds, {0: grid, 1: grid}, _GROUPED_FREQS, group_duration_s=None)
+
+    assert ds.attrs["pwv_grid_min_mm"] == pytest.approx(2.0)
+    assert ds.attrs["pwv_grid_max_mm"] == pytest.approx(20.0)
+    assert ds.attrs["pwv_grid_step_mm"] == pytest.approx(2.0)
+    assert any("2–20 mm search range" in rec.getMessage() for rec in caplog.records)

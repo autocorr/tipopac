@@ -400,6 +400,7 @@ def _stub_casa_for_caltables(
     monkeypatch: pytest.MonkeyPatch,
     source_ants: list[str],
     *,
+    n_source_spw: int = 4,
     fail_on_putcell: bool = False,
 ) -> dict[str, Any]:
     """Stub casatools.table / calibrater to record written rows and handle lifecycles."""
@@ -423,8 +424,11 @@ def _stub_casa_for_caltables(
 
         def open(self, path: str, nomodify: bool = True) -> None:
             self._mark_open(path)
+            assert self._path is not None
             if self._path.name == "ANTENNA":
                 self._nrows = len(source_ants)
+            elif self._path.name == "SPECTRAL_WINDOW":
+                self._nrows = n_source_spw
             else:
                 self._nrows = len(state["rows"].get(str(self._path), []))
 
@@ -433,6 +437,7 @@ def _stub_casa_for_caltables(
             if p.exists():
                 raise RuntimeError(f"table already exists at {p}")
             p.mkdir(parents=True)
+            (p / "table.dat").write_bytes(b"")
             self._mark_open(path)
             state["rows"][str(p)] = []
             self._nrows = 0
@@ -464,6 +469,7 @@ def _stub_casa_for_caltables(
             if p.exists():
                 raise RuntimeError(f"table already exists at {p}")
             p.mkdir(parents=True)
+            (p / "table.dat").write_bytes(b"")
             state["rows"][str(p)] = []
             newtab = _Table()
             newtab._mark_open(newtablename)
@@ -503,6 +509,7 @@ def _stub_casa_for_caltables(
             if p.exists():
                 raise RuntimeError(f"caltable already exists at {p}")
             p.mkdir(parents=True)
+            (p / "table.dat").write_bytes(b"")
             state["rows"][str(p)] = []
 
         def close(self) -> None:
@@ -523,9 +530,17 @@ def _stub_casa_for_caltables(
     return state
 
 
-def _make_fake_ms(tmp_path: Path, *, with_caldevice: bool = True) -> Path:
+def _make_fake_ms(
+    tmp_path: Path,
+    *,
+    with_caldevice: bool = True,
+    with_spw: bool = True,
+) -> Path:
     ms = tmp_path / "source.ms"
     (ms / "ANTENNA").mkdir(parents=True)
+    (ms / "table.dat").write_bytes(b"")
+    if with_spw:
+        (ms / "SPECTRAL_WINDOW").mkdir(parents=True)
     if with_caldevice:
         (ms / "CALDEVICE").mkdir(parents=True)
     return ms
@@ -553,6 +568,7 @@ def test_build_rows_respects_explicit_ant_ids() -> None:
 def test_write_opacity_and_tcal_preserve_source_ant_ids_for_sliced_dataset(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fmt: str
 ) -> None:
+    """TOpac spans all source antennas (sky opacity); Tcal stays scoped to sliced ant_ids."""
     ds = _make_tcalsolve_ds(n_scan=1, n_ant=3, n_spw=1)
     source_ants = [str(a) for a in ds.coords["antenna"].values]
     ds["tcal_fit"].values[0, :, 0, 0] = [10.0, 20.0, 30.0]
@@ -578,7 +594,10 @@ def test_write_opacity_and_tcal_preserve_source_ant_ids_for_sliced_dataset(
     write_opacity(sliced, op_out)
     write_tcal(sliced, tc_out)
 
-    assert [r["ANTENNA1"] for r in state["rows"][str(op_out)]] == [2, 0]
+    op_rows = state["rows"][str(op_out)]
+    assert [r["ANTENNA1"] for r in op_rows] == [0, 1, 2]
+    assert all(r["FPARAM"][0, 0] == op_rows[0]["FPARAM"][0, 0] for r in op_rows)
+    assert all(r["PARAMERR"][0, 0] == op_rows[0]["PARAMERR"][0, 0] for r in op_rows)
     assert [r["ANTENNA_ID"] for r in state["rows"][str(tc_out)]] == [2, 0]
     np.testing.assert_allclose(
         state["rows"][str(tc_out)][0]["NOISE_CAL"][0], [30.0, 31.0]
@@ -615,6 +634,7 @@ def test_writers_raise_on_unknown_antenna_without_deleting_existing_output(
 
     existing = tmp_path / "existing.cal"
     existing.mkdir()
+    (existing / "table.dat").write_bytes(b"")
     sentinel = existing / "keep.txt"
     sentinel.write_text("preserve me")
 
@@ -632,6 +652,7 @@ def test_writers_preserve_existing_output_on_missing_vars_or_source(
 ) -> None:
     existing = tmp_path / "existing.cal"
     existing.mkdir()
+    (existing / "table.dat").write_bytes(b"")
     sentinel = existing / "keep.txt"
     sentinel.write_text("preserve me")
 
@@ -675,6 +696,7 @@ def test_writers_overwrite_existing_output_directory(
     state = _stub_casa_for_caltables(monkeypatch, source_ants)
     out = tmp_path / "out.cal"
     out.mkdir()
+    (out / "table.dat").write_bytes(b"")
     stale = out / "stale.txt"
     stale.write_text("old")
 
@@ -710,6 +732,205 @@ def test_writers_close_handles_on_write_error(
 
     assert state["open_handles"] == 0
     assert state["closed_handles"] > 0
+
+
+# ---------------------------------------------------------------------------
+# Phase 6.1 & 6.2 regressions: shared-τ SNR/PARAMERR, path safety, spw bounds
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("mode", ["tcal_solve", "independent_tau_solve"])
+def test_build_opacity_rows_shared_tau_preserves_joint_err_and_snr(mode: str) -> None:
+    """Shared-τ TOpac rows carry the exact joint PARAMERR and SNR across N live + M dead antennas."""
+    from tipopac.schema import FlagBit
+
+    ds = _make_tip_ds(n_scan=1, n_ant=7, n_spw=1, tau0=0.05, noise_K=0.05)
+    # 5 live antennas + 2 fully ONLINE-flagged dead antennas.
+    ds["flag"].values[0, 5:, 0, :, :] = FlagBit.ONLINE
+    fit_dataset(ds, "tcal_solve", spillover_model=False)
+    ds.attrs["mode"] = mode
+
+    joint_tau = float(ds["tau_zenith"].values[0, 0, 0])
+    joint_err = float(ds["tau_err"].values[0, 0, 0])
+    expected_snr = abs(joint_tau) / joint_err
+
+    rows = _build_opacity_rows(ds)
+    assert len(rows) == 7
+    for row in rows:
+        assert not bool(row["FLAG"][0, 0])
+        assert row["FPARAM"][0, 0] == pytest.approx(joint_tau, rel=1e-6)
+        assert row["PARAMERR"][0, 0] == pytest.approx(joint_err, rel=1e-6)
+        assert row["SNR"][0, 0] == pytest.approx(expected_snr, rel=1e-6)
+
+
+@pytest.mark.parametrize("fmt", ["ms", "sdm"])
+@pytest.mark.parametrize("writer", [write_opacity, write_tcal])
+def test_writers_refuse_non_caltable_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fmt: str, writer: Any
+) -> None:
+    """A non-empty directory without table.dat (e.g. parent output_dir) must never be rmtree'd."""
+    ds = _make_tcalsolve_ds(n_scan=1, n_ant=2, n_spw=1)
+    source_ants = [str(a) for a in ds.coords["antenna"].values]
+    if fmt == "ms":
+        src = _make_fake_ms(tmp_path)
+    else:
+        src = tmp_path / "source.sdm"
+        src.mkdir()
+        meta = dataclasses.replace(
+            _meta(n_ant=2, n_spw=1), ant_name=np.array(source_ants)
+        )
+        monkeypatch.setattr(caltable_meta, "from_sdm", lambda p: meta)
+    ds.attrs["source_format"] = fmt
+    ds.attrs["source_path"] = str(src)
+    state = _stub_casa_for_caltables(monkeypatch, source_ants)
+
+    out_dir = tmp_path / "run_outputs"
+    out_dir.mkdir()
+    keep = out_dir / "tipopac.nc"
+    keep.write_text("precious data")
+
+    with pytest.raises(FileExistsError, match="table.dat"):
+        writer(ds, out_dir)
+    assert keep.exists()
+    assert state["open_handles"] == 0
+
+
+@pytest.mark.parametrize("fmt", ["ms", "sdm"])
+@pytest.mark.parametrize("writer", [write_opacity, write_tcal])
+def test_writers_refuse_source_parent_and_cwd_overwrite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fmt: str, writer: Any
+) -> None:
+    """Refuse overwriting source, a parent of source, or cwd / a parent of cwd."""
+    ds = _make_tcalsolve_ds(n_scan=1, n_ant=2, n_spw=1)
+    source_ants = [str(a) for a in ds.coords["antenna"].values]
+    if fmt == "ms":
+        src = _make_fake_ms(tmp_path)
+    else:
+        src = tmp_path / "source.sdm"
+        src.mkdir()
+        (src / "table.dat").write_bytes(b"")
+        meta = dataclasses.replace(
+            _meta(n_ant=2, n_spw=1), ant_name=np.array(source_ants)
+        )
+        monkeypatch.setattr(caltable_meta, "from_sdm", lambda p: meta)
+    ds.attrs["source_format"] = fmt
+    ds.attrs["source_path"] = str(src)
+    state = _stub_casa_for_caltables(monkeypatch, source_ants)
+
+    # Even though an MS contains table.dat, overwriting source or its parent is forbidden.
+    with pytest.raises(ValueError, match="source directory"):
+        writer(ds, src)
+    assert src.is_dir()
+
+    with pytest.raises(ValueError, match="source directory"):
+        writer(ds, src.parent)
+    assert src.is_dir()
+
+    # Writing inside the source MS/SDM (including over an MS subtable that has
+    # its own table.dat, or creating a new child path inside source) is forbidden.
+    if fmt == "ms":
+        for sub in ("ANTENNA", "CALDEVICE"):
+            sub_dir = src / sub
+            (sub_dir / "table.dat").write_bytes(b"")
+            with pytest.raises(ValueError, match="source directory"):
+                writer(ds, sub_dir)
+            assert (sub_dir / "table.dat").is_file()
+    with pytest.raises(ValueError, match="source directory"):
+        writer(ds, src / "new_child.cal")
+    assert not (src / "new_child.cal").exists()
+
+    # Overwriting cwd or a parent of cwd (distinct from source.parent) is forbidden too.
+    work_root = tmp_path / "workspace"
+    work = work_root / "nested"
+    work.mkdir(parents=True)
+    (work / "table.dat").write_bytes(b"")
+    (work_root / "table.dat").write_bytes(b"")
+    monkeypatch.chdir(work)
+    with pytest.raises(ValueError, match="current working directory"):
+        writer(ds, Path("."))
+    with pytest.raises(ValueError, match="current working directory"):
+        writer(ds, work_root)
+    assert work.is_dir()
+    assert state["open_handles"] == 0
+
+
+@pytest.mark.parametrize("fmt", ["ms", "sdm"])
+@pytest.mark.parametrize("writer", [write_opacity, write_tcal])
+def test_writers_refuse_dangling_and_live_symlinks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fmt: str, writer: Any
+) -> None:
+    """Symlinks (including dangling symlinks where exists() is False) must raise FileExistsError."""
+    ds = _make_tcalsolve_ds(n_scan=1, n_ant=2, n_spw=1)
+    source_ants = [str(a) for a in ds.coords["antenna"].values]
+    if fmt == "ms":
+        src = _make_fake_ms(tmp_path)
+    else:
+        src = tmp_path / "source.sdm"
+        src.mkdir()
+        meta = dataclasses.replace(
+            _meta(n_ant=2, n_spw=1), ant_name=np.array(source_ants)
+        )
+        monkeypatch.setattr(caltable_meta, "from_sdm", lambda p: meta)
+    ds.attrs["source_format"] = fmt
+    ds.attrs["source_path"] = str(src)
+    state = _stub_casa_for_caltables(monkeypatch, source_ants)
+
+    dangling = tmp_path / "dangling.cal"
+    dangling.symlink_to(tmp_path / "nonexistent_target")
+    assert dangling.is_symlink() and not dangling.exists()
+    with pytest.raises(FileExistsError, match="symlink"):
+        writer(ds, dangling)
+    assert dangling.is_symlink()
+
+    target_dir = tmp_path / "real_target"
+    target_dir.mkdir()
+    (target_dir / "table.dat").write_bytes(b"")
+    live = tmp_path / "live.cal"
+    live.symlink_to(target_dir)
+    with pytest.raises(FileExistsError, match="symlink"):
+        writer(ds, live)
+    assert live.is_symlink()
+    assert target_dir.is_dir()
+    assert state["open_handles"] == 0
+
+
+@pytest.mark.parametrize("fmt", ["ms", "sdm"])
+@pytest.mark.parametrize("writer", [write_opacity, write_tcal])
+@pytest.mark.parametrize("bad_spw", [-1, 2, 99])
+def test_writers_reject_out_of_range_spw_ids_without_deleting_output(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fmt: str,
+    writer: Any,
+    bad_spw: int,
+) -> None:
+    """Out-of-range spw IDs raise ValueError before touching any pre-existing caltable."""
+    ds = _make_tcalsolve_ds(n_scan=1, n_ant=2, n_spw=1)
+    ds = ds.assign_coords(spw=np.array([bad_spw], dtype=np.intp))
+    source_ants = [str(a) for a in ds.coords["antenna"].values]
+    if fmt == "ms":
+        src = _make_fake_ms(tmp_path)
+    else:
+        src = tmp_path / "source.sdm"
+        src.mkdir()
+        meta = dataclasses.replace(
+            _meta(n_ant=2, n_spw=2), ant_name=np.array(source_ants)
+        )
+        monkeypatch.setattr(caltable_meta, "from_sdm", lambda p: meta)
+    ds.attrs["source_format"] = fmt
+    ds.attrs["source_path"] = str(src)
+    state = _stub_casa_for_caltables(monkeypatch, source_ants, n_source_spw=2)
+
+    existing = tmp_path / "existing.cal"
+    existing.mkdir()
+    (existing / "table.dat").write_bytes(b"")
+    sentinel = existing / "keep.txt"
+    sentinel.write_text("preserve me")
+
+    with pytest.raises(ValueError, match="spw id"):
+        writer(ds, existing)
+    assert sentinel.exists()
+    assert state["open_handles"] == 0
 
 
 # ---------------------------------------------------------------------------

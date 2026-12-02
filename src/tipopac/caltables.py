@@ -74,6 +74,20 @@ def _read_ms_antenna_names(source: Path) -> list[str]:
     return [str(n) for n in names]
 
 
+def _read_ms_spw_count(source: Path) -> int:
+    """Return the row count of the MS ``SPECTRAL_WINDOW`` subtable."""
+    spw_table = source / "SPECTRAL_WINDOW"
+    if not spw_table.is_dir():
+        raise FileNotFoundError(f"MS SPECTRAL_WINDOW subtable not found at {spw_table}")
+    casatools = import_casatools()
+    tb = casatools.table()
+    try:
+        tb.open(str(spw_table))
+        return int(tb.nrows())
+    finally:
+        tb.close()
+
+
 def _resolve_ant_ids(ds: xr.Dataset, source_ant_names: Iterable[Any]) -> list[int]:
     """Map each antenna in *ds* to its row index in the source ANTENNA table."""
     index_by_name = {str(name): idx for idx, name in enumerate(source_ant_names)}
@@ -86,16 +100,53 @@ def _resolve_ant_ids(ds: xr.Dataset, source_ant_names: Iterable[Any]) -> list[in
     return [index_by_name[a] for a in ds_ants]
 
 
-def _remove_existing(path: Path) -> None:
-    """Remove a pre-existing caltable directory before writing a fresh one."""
+def _validate_spw_ids(ds: xr.Dataset, n_source_spw: int) -> None:
+    """Ensure every dataset spw id is a valid row index in SPECTRAL_WINDOW."""
+    spw_ids = [int(s) for s in ds.coords["spw"].values]
+    invalid = [s for s in spw_ids if s < 0 or s >= n_source_spw]
+    if invalid:
+        valid_range = f"0..{n_source_spw - 1}" if n_source_spw > 0 else "empty"
+        raise ValueError(
+            f"dataset spw id(s) {invalid!r} out of range for source "
+            f"SPECTRAL_WINDOW table ({valid_range})"
+        )
+
+
+def _remove_existing(path: Path, *, source: Path) -> None:
+    """Remove a pre-existing caltable directory before writing a fresh one.
+
+    Refuses symlinks (including dangling ones), paths equal to, containing, or
+    inside *source*, paths equal to or containing the current working
+    directory, non-directory files, and non-empty directories lacking a
+    casacore ``table.dat`` marker.
+    """
+    if path.is_symlink():
+        raise FileExistsError(
+            f"output path is a symlink and will not be overwritten: {path}"
+        )
+    resolved_out = path.resolve()
+    resolved_src = source.resolve()
+    if resolved_src.is_relative_to(resolved_out) or resolved_out.is_relative_to(
+        resolved_src
+    ):
+        raise ValueError(
+            f"refusing to write caltable over, above, or inside source directory: {path}"
+        )
+    if Path.cwd().resolve().is_relative_to(resolved_out):
+        raise ValueError(
+            f"refusing to write caltable over or above current working directory: {path}"
+        )
     if not path.exists():
         return
-    if path.is_dir() and not path.is_symlink():
-        shutil.rmtree(path)
-    else:
+    if not path.is_dir():
         raise FileExistsError(
             f"output path already exists and is not a directory: {path}"
         )
+    if any(path.iterdir()) and not (path / "table.dat").is_file():
+        raise FileExistsError(
+            f"refusing to overwrite non-caltable directory (missing table.dat): {path}"
+        )
+    shutil.rmtree(path)
 
 
 def _create_table(path: Path, desc: dict[str, Any], info: dict[str, str] | None) -> Any:
@@ -252,6 +303,13 @@ def write_opacity(ds: xr.Dataset, path: str | Path) -> None:
 
     Requires: tau_zenith, tau_err, fit_success in ds.data_vars.
     Schema comes from the template MS, or is synthesized for SDM input.
+
+    Because sky opacity is antenna-independent and CASA ``applycal`` drops
+    antennas missing from a ``TOpac`` table, rows are emitted for every
+    antenna in the source ``ANTENNA`` table (``range(n_source_ant)``) even
+    when *ds* was sliced to a subset of antennas. All dataset antennas and
+    spectral-window IDs are validated against the source before any existing
+    output table is touched.
     """
     _require_vars(ds, ("tau_zenith", "tau_err", "fit_success"), "write_opacity")
 
@@ -260,9 +318,10 @@ def write_opacity(ds: xr.Dataset, path: str | Path) -> None:
 
     if _is_sdm(ds):
         meta = caltable_meta.from_sdm(source)
-        ant_ids = _resolve_ant_ids(ds, meta.ant_name)
-        rows = _build_opacity_rows(ds, ant_ids=ant_ids)
-        _remove_existing(out)
+        _resolve_ant_ids(ds, meta.ant_name)
+        _validate_spw_ids(ds, meta.n_spw)
+        rows = _build_opacity_rows(ds, ant_ids=range(meta.n_antenna))
+        _remove_existing(out, source=source)
         tb = _create_topac(out, ds, meta)
         try:
             _put_rows(tb, rows)
@@ -271,9 +330,11 @@ def write_opacity(ds: xr.Dataset, path: str | Path) -> None:
             tb.close()
     else:
         source_ants = _read_ms_antenna_names(source)
-        ant_ids = _resolve_ant_ids(ds, source_ants)
-        rows = _build_opacity_rows(ds, ant_ids=ant_ids)
-        _remove_existing(out)
+        n_source_spw = _read_ms_spw_count(source)
+        _resolve_ant_ids(ds, source_ants)
+        _validate_spw_ids(ds, n_source_spw)
+        rows = _build_opacity_rows(ds, ant_ids=range(len(source_ants)))
+        _remove_existing(out, source=source)
         casatools = import_casatools()
         cb = casatools.calibrater()
         try:
@@ -312,8 +373,9 @@ def write_tcal(ds: xr.Dataset, path: str | Path) -> None:
     if _is_sdm(ds):
         meta = caltable_meta.from_sdm(source)
         ant_ids = _resolve_ant_ids(ds, meta.ant_name)
+        _validate_spw_ids(ds, meta.n_spw)
         rows = _build_tcal_rows(ds, ant_ids=ant_ids)
-        _remove_existing(out)
+        _remove_existing(out, source=source)
         tb = _create_table(out, table_desc("CALDEVICE"), None)
         try:
             _put_rows(tb, rows)
@@ -325,9 +387,11 @@ def write_tcal(ds: xr.Dataset, path: str | Path) -> None:
         if not caldevice.is_dir():
             raise FileNotFoundError(f"MS CALDEVICE subtable not found at {caldevice}")
         source_ants = _read_ms_antenna_names(source)
+        n_source_spw = _read_ms_spw_count(source)
         ant_ids = _resolve_ant_ids(ds, source_ants)
+        _validate_spw_ids(ds, n_source_spw)
         rows = _build_tcal_rows(ds, ant_ids=ant_ids)
-        _remove_existing(out)
+        _remove_existing(out, source=source)
         casatools = import_casatools()
         tb = casatools.table()
         newtab: Any = None
@@ -395,17 +459,16 @@ def _iter_opacity_cells(
 
     spw slow, antenna fast within a scan — the ordering `gencal` produces for
     ``caltype='opac'``, where spw is the enumerated selection axis.
+
+    *ant_ids* may span the full source ``ANTENNA`` table even when *ds* is
+    antenna-sliced, because sky opacity is collapsed over ``ds["antenna"]``
+    before rows are emitted.
     """
     scan_vals = ds.coords["scan"].values
     spw_vals = ds.coords["spw"].values
     t_start = ds.coords["scan_time_start"].values
     t_end = ds.coords["scan_time_end"].values
-    n_ant = ds.sizes["antenna"]
-    resolved_ant_ids = range(n_ant) if ant_ids is None else ant_ids
-    if len(resolved_ant_ids) != n_ant:
-        raise ValueError(
-            f"ant_ids length ({len(resolved_ant_ids)}) != dataset antenna size ({n_ant})"
-        )
+    resolved_ant_ids = range(ds.sizes["antenna"]) if ant_ids is None else ant_ids
 
     for i, (scan_num, t0, t1) in enumerate(zip(scan_vals, t_start, t_end)):
         midtime = float((t0 + t1) / 2.0)

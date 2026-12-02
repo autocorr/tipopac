@@ -26,9 +26,33 @@ _DRIVE_MIN_RUN = 3
 _DRIVE_TIME_TOL_S = 1e-3
 
 
+def _anchor_pair(
+    t: np.ndarray, candidates: np.ndarray, *, from_end: bool = False
+) -> tuple[int, int] | None:
+    """Pick two candidate indices with distinct timestamps nearest an edge."""
+    if candidates.size < 2:
+        return None
+    if not from_end:
+        i = int(candidates[0])
+        for idx in candidates[1:]:
+            j = int(idx)
+            if t[j] != t[i]:
+                return i, j
+        return None
+    j = int(candidates[-1])
+    for idx in candidates[-2::-1]:
+        i = int(idx)
+        if t[i] != t[j]:
+            return i, j
+    return None
+
+
 def _extrapolate(t: np.ndarray, x: np.ndarray, i: int, j: int, t0: float) -> float:
     """Value at ``t0`` on the line through samples ``i`` and ``j``."""
-    return float(x[i] + (x[j] - x[i]) * (t0 - t[i]) / (t[j] - t[i]))
+    dt = t[j] - t[i]
+    if dt == 0.0:
+        return float(x[i])
+    return float(x[i] + (x[j] - x[i]) * (t0 - t[i]) / dt)
 
 
 def _repair(t: np.ndarray, x: np.ndarray, bad: np.ndarray) -> np.ndarray:
@@ -36,11 +60,21 @@ def _repair(t: np.ndarray, x: np.ndarray, bad: np.ndarray) -> np.ndarray:
     good = np.flatnonzero(~bad)
     out = x.copy()
     out[bad] = np.interp(t[bad], t[good], x[good])
+    lead_pair = _anchor_pair(t, good, from_end=False)
+    trail_pair = _anchor_pair(t, good, from_end=True)
     for k in np.flatnonzero(bad):
         if k < good[0]:
-            out[k] = _extrapolate(t, x, good[0], good[1], t[k])
+            out[k] = (
+                _extrapolate(t, x, lead_pair[0], lead_pair[1], float(t[k]))
+                if lead_pair is not None
+                else float(x[good[0]])
+            )
         elif k > good[-1]:
-            out[k] = _extrapolate(t, x, good[-2], good[-1], t[k])
+            out[k] = (
+                _extrapolate(t, x, trail_pair[0], trail_pair[1], float(t[k]))
+                if trail_pair is not None
+                else float(x[good[-1]])
+            )
     return out
 
 
@@ -54,18 +88,27 @@ def _despike(
     if n < _WIDTH:
         return x, bad
 
-    r = x - np.median(np.diff(x) / np.diff(t)) * (t - t[0])
+    dt = np.diff(t)
+    pos = dt > 0.0
+    slope = float(np.median(np.diff(x)[pos] / dt[pos])) if pos.any() else 0.0
+    r = x - slope * (t - t[0])
     med = np.median(np.lib.stride_tricks.sliding_window_view(r, _WIDTH), axis=1)
     bad[half : n - half] = np.abs(r[half : n - half] - med) > tol
 
     for k in range(half - 1, -1, -1):
-        inner = np.flatnonzero(~bad[k + 1 :])[:2] + k + 1
-        if inner.size == 2:
-            bad[k] = abs(r[k] - _extrapolate(t, r, inner[0], inner[1], t[k])) > tol
+        inner = np.flatnonzero(~bad[k + 1 :]) + k + 1
+        pair = _anchor_pair(t, inner, from_end=False)
+        if pair is not None:
+            bad[k] = abs(r[k] - _extrapolate(t, r, pair[0], pair[1], float(t[k]))) > tol
+        elif inner.size > 0:
+            bad[k] = abs(r[k] - float(r[inner[0]])) > tol
     for k in range(n - half, n):
-        inner = np.flatnonzero(~bad[:k])[-2:]
-        if inner.size == 2:
-            bad[k] = abs(r[k] - _extrapolate(t, r, inner[0], inner[1], t[k])) > tol
+        inner = np.flatnonzero(~bad[:k])
+        pair = _anchor_pair(t, inner, from_end=True)
+        if pair is not None:
+            bad[k] = abs(r[k] - _extrapolate(t, r, pair[0], pair[1], float(t[k]))) > tol
+        elif inner.size > 0:
+            bad[k] = abs(r[k] - float(r[inner[-1]])) > tol
 
     if not bad.any() or (~bad).sum() < 2:
         return x, np.zeros(n, dtype=bool)
@@ -111,12 +154,14 @@ def despike_encoder(ds: xr.Dataset) -> xr.Dataset:
 
 
 def _drive_span(t: np.ndarray, el: np.ndarray) -> tuple[int, int] | None:
-    """First and last index of the tip-direction runs of at least `_DRIVE_MIN_RUN` samples.
+    """First and last index of the dominant uninterrupted tip-direction segment.
 
-    Evaluates sustained runs in both directions and selects the dominant tip
-    direction by total elevation travel (breaking ties by moving sample count),
-    so long stationary holds (median rate 0) or reverse pre-slews plus encoder
-    drift cannot mask or invert the tip direction.
+    Finds sustained moving runs (length >= ``_DRIVE_MIN_RUN``,
+    ``|rate| >= _DRIVE_MIN_RATE_DEG_S``) in both directions, merges adjacent
+    same-sign runs that are not separated by an opposing qualifying run, and
+    selects the segment with the largest total elevation travel (breaking ties
+    by moving sample count). Long stationary holds (median rate 0) or reverse
+    pre-slews cannot mask, invert, or be bridged across by the selected span.
     """
     if t.size < 2:
         return None
@@ -124,44 +169,64 @@ def _drive_span(t: np.ndarray, el: np.ndarray) -> tuple[int, int] | None:
     with np.errstate(divide="ignore", invalid="ignore"):
         rate = np.where(dt > 0.0, np.diff(el) / dt, 0.0)
 
-    best_score: tuple[float, int] | None = None
-    best_span: tuple[int, int] | None = None
-    for sign in (1.0, -1.0):
+    runs: list[tuple[int, int, int, float, int]] = []
+    for sign in (1, -1):
         moving = np.zeros(t.size, dtype=bool)
         moving[1:] = rate * sign >= _DRIVE_MIN_RATE_DEG_S
         edges = np.diff(np.concatenate(([0], moving.astype(np.int8), [0])))
         starts = np.flatnonzero(edges == 1)
         stops = np.flatnonzero(edges == -1)
         long = stops - starts >= _DRIVE_MIN_RUN
-        if not long.any():
-            continue
-        long_starts = starts[long]
-        long_stops = stops[long]
-        travel = float(
-            sum(
-                abs(el[stop - 1] - el[start - 1])
-                for start, stop in zip(long_starts, long_stops, strict=True)
+        for start, stop in zip(starts[long], stops[long], strict=True):
+            s_i = int(start)
+            e_i = int(stop)
+            travel = float(abs(el[e_i - 1] - el[s_i - 1]))
+            runs.append((s_i, e_i, sign, travel, e_i - s_i))
+
+    if not runs:
+        return None
+    runs.sort(key=lambda r: r[0])
+
+    best_score: tuple[float, int] | None = None
+    best_span: tuple[int, int] | None = None
+    seg_start, seg_stop, seg_sign, seg_travel, seg_n = runs[0]
+    for start, stop, sign, travel, n_samp in runs[1:]:
+        if sign == seg_sign:
+            seg_stop = stop
+            seg_travel += travel
+            seg_n += n_samp
+        else:
+            score = (seg_travel, seg_n)
+            if best_score is None or score > best_score:
+                best_score = score
+                best_span = (seg_start, seg_stop - 1)
+            seg_start, seg_stop, seg_sign, seg_travel, seg_n = (
+                start,
+                stop,
+                sign,
+                travel,
+                n_samp,
             )
-        )
-        n_samp = int(np.sum(long_stops - long_starts))
-        score = (travel, n_samp)
-        if best_score is None or score > best_score:
-            best_score = score
-            best_span = (int(long_starts[0]), int(long_stops[-1] - 1))
+    score = (seg_travel, seg_n)
+    if best_score is None or score > best_score:
+        best_span = (seg_start, seg_stop - 1)
     return best_span
 
 
 def drive_mask(ds: xr.Dataset, settle_s: float) -> xr.DataArray:
     """Return the ``(scan, antenna, time)`` mask of samples outside the settled elevation drive.
 
-    Per (scan, antenna), the drive spans the first to the last run of at
-    least `_DRIVE_MIN_RUN` samples whose encoder elevation rate since the
-    previous sample is at least `_DRIVE_MIN_RATE_DEG_S` in the dominant tip
-    direction (the direction with the largest total elevation travel across
-    qualifying runs). A lead slewing the other way therefore counts as
-    pre-drive, and long stationary holds cannot zero out the direction.
-    Samples before onset + ``settle_s`` and after the drive end are flagged.
-    A (scan, antenna) with no such run and the NaN pad are never flagged.
+    Per (scan, antenna), the drive spans the dominant uninterrupted
+    same-direction segment of qualifying runs (each at least
+    `_DRIVE_MIN_RUN` samples whose encoder elevation rate since the previous
+    sample is at least `_DRIVE_MIN_RATE_DEG_S`), selected by total elevation
+    travel. Adjacent same-direction runs separated only by brief stationary
+    pauses are merged, whereas runs separated by an opposing qualifying run
+    are not bridged across — so a reverse pre-slew or trailing slew is
+    flagged rather than included, and long stationary holds cannot zero out
+    the direction. Samples before onset + ``settle_s`` and after the drive
+    end are flagged. A (scan, antenna) with no such run and the NaN pad are
+    never flagged.
     """
     t_all = ds["time_utc"].transpose("scan", "time").values.astype(np.float64)
     za = ds["zenith_angle"].transpose("scan", "antenna", "time").values

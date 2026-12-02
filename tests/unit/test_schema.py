@@ -457,6 +457,106 @@ def test_antenna_weighted_tau_skips_nonpositive_and_respects_only_success() -> N
     np.testing.assert_allclose(err_ok.values[0, 0], 0.01, rtol=1e-6)
 
 
+@pytest.mark.parametrize("mode", ["tcal_solve", "independent_tau_solve"])
+def test_antenna_weighted_tau_shared_mode_preserves_joint_err(mode: str) -> None:
+    """Shared-τ modes must not deflate joint tau_err by √N or √(N+M)."""
+    ds = make_minimal_ds(n_scans=1, n_ant=10, n_spw=1, with_fit_results=True)
+    ds.attrs["mode"] = mode
+    ds["tau_zenith"].values[0, :, 0] = 0.05
+    ds["tau_err"].values[0, :8, 0] = 0.004
+    ds["tau_err"].values[0, 8:, 0] = np.nan  # 2 dead antennas
+    ds["fit_success"].values[0, :8, 0] = True
+    ds["fit_success"].values[0, 8:, 0] = False
+
+    for only_success in (False, True):
+        tau, err = antenna_weighted_tau(ds, only_success=only_success)
+        np.testing.assert_allclose(tau.values[0, 0], 0.05, rtol=1e-6)
+        np.testing.assert_allclose(err.values[0, 0], 0.004, rtol=1e-6)
+
+    # Even if a caller broadcasts tau_err to dead antennas, joint err is preserved.
+    ds["tau_err"].values[0, 8:, 0] = 0.004
+    for only_success in (False, True):
+        tau, err = antenna_weighted_tau(ds, only_success=only_success)
+        np.testing.assert_allclose(tau.values[0, 0], 0.05, rtol=1e-6)
+        np.testing.assert_allclose(err.values[0, 0], 0.004, rtol=1e-6)
+
+
+def test_antenna_weighted_tau_shared_mode_survives_zero_err_and_all_dead_slice() -> (
+    None
+):
+    """Zero tau_err is excluded; an all-dead slice returns NaN."""
+    ds = make_minimal_ds(n_scans=1, n_ant=4, n_spw=1, with_fit_results=True)
+    ds.attrs["mode"] = "independent_tau_solve"
+    ds["tau_zenith"].values[0, :, 0] = 0.05
+    ds["tau_err"].values[0, :, 0] = [0.0, 0.002, 0.002, np.nan]
+    ds["fit_success"].values[0, :, 0] = [True, True, True, False]
+
+    tau, err = antenna_weighted_tau(ds, only_success=False)
+    np.testing.assert_allclose(tau.values[0, 0], 0.05, rtol=1e-6)
+    np.testing.assert_allclose(err.values[0, 0], 0.002, rtol=1e-6)
+
+    # Slicing to only the dead/zero-err antennas yields NaN.
+    dead_only = ds.isel(antenna=[0, 3])
+    tau_d, err_d = antenna_weighted_tau(dead_only, only_success=False)
+    assert np.isnan(tau_d.values[0, 0])
+    assert np.isnan(err_d.values[0, 0])
+
+
+def test_antenna_weighted_tau_detects_degenerate_tau_without_mode_attr() -> None:
+    """Broadcast (tau_zenith, tau_err) without attrs['mode'] preserves joint err without warnings."""
+    ds = make_minimal_ds(n_scans=2, n_ant=4, n_spw=1, with_fit_results=True)
+    ds["tau_zenith"].values[0, :, 0] = 0.06
+    ds["tau_err"].values[0, :, 0] = 0.003
+    # Second scan all-NaN: must not trigger All-NaN slice RuntimeWarning.
+    ds["tau_zenith"].values[1, :, 0] = np.nan
+    ds["tau_err"].values[1, :, 0] = np.nan
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        tau, err = antenna_weighted_tau(ds)
+    np.testing.assert_allclose(tau.values[0, 0], 0.06, rtol=1e-6)
+    np.testing.assert_allclose(err.values[0, 0], 0.003, rtol=1e-6)
+    assert np.isnan(tau.values[1, 0])
+    assert np.isnan(err.values[1, 0])
+
+
+def test_tcal_solve_end_to_end_preserves_joint_err_with_dead_antennas() -> None:
+    """End-to-end tcal_solve with N live + M dead antennas preserves exact joint tau_err."""
+    from tests.factories import make_tipping_dataset
+    from tipopac.fit import fit_dataset
+
+    ds = make_tipping_dataset(
+        n_scan=1, n_ant=10, n_spw=1, tau0=0.05, noise_K=0.05, seed=42
+    )
+    # Flag the last 2 antennas completely as ONLINE -> too_few_samples.
+    ds["flag"].values[0, 8:, 0, :, :] = FlagBit.ONLINE
+    fit_dataset(ds, mode="tcal_solve", spillover_model=False)
+
+    assert ds["fit_success"].values[0, :8, 0].all()
+    assert not ds["fit_success"].values[0, 8:, 0].any()
+    assert set(ds["fit_reason"].values[0, 8:, 0].tolist()) == {"too_few_samples"}
+
+    # tau_zenith stays broadcast across all antennas per design.md §4.1,
+    # while tau_err is NaN on non-passing antennas.
+    joint_tau = float(ds["tau_zenith"].values[0, 0, 0])
+    joint_err = float(ds["tau_err"].values[0, 0, 0])
+    np.testing.assert_allclose(ds["tau_zenith"].values[0, :, 0], joint_tau)
+    np.testing.assert_allclose(ds["tau_err"].values[0, :8, 0], joint_err)
+    assert np.isnan(ds["tau_err"].values[0, 8:, 0]).all()
+
+    for only_success in (False, True):
+        tau_m, err_m = antenna_weighted_tau(ds, only_success=only_success)
+        np.testing.assert_allclose(tau_m.values[0, 0], joint_tau, rtol=1e-6)
+        np.testing.assert_allclose(err_m.values[0, 0], joint_err, rtol=1e-6)
+
+    # Dead-only antenna slice must not mark the cell valid.
+    tau_dead, err_dead = antenna_weighted_tau(
+        ds.isel(antenna=[8, 9]), only_success=False
+    )
+    assert np.isnan(tau_dead.values[0, 0])
+    assert np.isnan(err_dead.values[0, 0])
+
+
 # ---------------------------------------------------------------------------
 # inverse_variance_mean
 # ---------------------------------------------------------------------------

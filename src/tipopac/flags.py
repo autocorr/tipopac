@@ -47,10 +47,8 @@ _REASON_EXCLUDE = frozenset({"ANTENNA_NOT_ON_SOURCE", "SHADOW", "CLIP_ZERO_ALL"}
 _MJD_EPOCH = datetime(1858, 11, 17, tzinfo=timezone.utc)
 
 # Field regexes for CASA FLAG_CMD COMMAND strings and user flag-file lines.
-_TIMERANGE_RE = re.compile(r"timerange\s*=\s*'(?P<t0>[^~']+)~(?P<t1>[^']+)'")
-_ANTENNA_RE = re.compile(
-    r"(?<![A-Za-z_])antenna\s*=\s*(?:'(?P<q>[^']*)'|(?P<bad>'.*)|(?P<u>[^'\s]*))"
-)
+_KEY_EQ_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*=")
+_ANTENNA_AMP_RE = re.compile(r"^([^&]+)(&+)(.*)$")
 _SPW_ITEM_RE = re.compile(r"^(\d+)(?:~(\d+))?$")
 
 
@@ -64,59 +62,184 @@ def _ymd_to_mjd_sec(s: str) -> float:
     return (dt.replace(tzinfo=timezone.utc) - _MJD_EPOCH).total_seconds()
 
 
-def _antenna_field(text: str) -> str | None:
-    """Extract the antenna name or comma-separated list from a flag command.
+def _read_field_value(text: str, pos: int) -> tuple[str | None, int]:
+    """Read one quoted (``'...'`` / ``"..."``) or unquoted CASA field value."""
+    n = len(text)
+    ch = text[pos]
+    if ch in ("'", '"'):
+        end = text.find(ch, pos + 1)
+        if end == -1:
+            return None, n
+        if end + 1 < n and not text[end + 1].isspace():
+            # Trailing characters attached to closing quote (or unclosed quote
+            # that matched a later field's opening quote).
+            return None, n
+        return text[pos + 1 : end], end + 1
 
-    ``'*'`` means all antennas. Returns None for a malformed field — an
-    unclosed quote or an antenna value that ran into the next field — so
-    the caller drops the command instead of widening it.
+    end = pos
+    while end < n and not text[end].isspace():
+        end += 1
+    raw = text[pos:end]
+    if "=" in raw or "'" in raw or '"' in raw:
+        return None, end
+    return raw, end
+
+
+def _parse_casa_fields(text: str) -> dict[str, str | None]:
+    """Parse whitespace-separated CASA ``key=value`` fields from *text*.
+
+    Supports single-quoted (``'...'``) and double-quoted (``"..."``) values
+    (including spaces inside quotes), unquoted values, and empty unquoted
+    ``key=`` followed by whitespace or end-of-string (stored as ``""``).
+    A key with an unclosed quote, stray quote, or malformed unquoted value
+    containing ``=`` maps to ``None`` so callers fail closed.
     """
-    m = _ANTENNA_RE.search(text)
-    if m is None:
+    fields: dict[str, str | None] = {}
+    pos = 0
+    n = len(text)
+    while pos < n:
+        while pos < n and text[pos].isspace():
+            pos += 1
+        if pos >= n:
+            break
+        m = _KEY_EQ_RE.match(text, pos)
+        if m is None:
+            while pos < n and not text[pos].isspace():
+                pos += 1
+            continue
+        key = m.group(1)
+        pos = m.end()
+
+        if pos >= n:
+            val: str | None = ""
+        elif text[pos].isspace():
+            next_pos = pos
+            while next_pos < n and text[next_pos].isspace():
+                next_pos += 1
+            if next_pos >= n or _KEY_EQ_RE.match(text, next_pos) is not None:
+                val = ""
+                pos = next_pos
+            else:
+                pos = next_pos
+                val, pos = _read_field_value(text, pos)
+        else:
+            val, pos = _read_field_value(text, pos)
+
+        if key in fields and fields[key] is None:
+            continue
+        fields[key] = val
+    return fields
+
+
+def _antenna_from_fields(fields: dict[str, str | None]) -> str | None:
+    """Resolve the antenna selection from parsed CASA key-value fields.
+
+    Returns:
+      - ``"*"`` when absent, empty, ``"*"``, or legacy ``"-1"`` (all antennas).
+      - A comma-separated list of antenna names for concrete or autocorrelation
+        selections (stripping only ``eaXX&``, ``eaXX&*``, ``eaXX&&``,
+        ``eaXX&&*``, and ``eaXX&&eaXX``).
+      - ``""`` when all entries were pure cross-baselines (e.g. ``ea01&ea05``),
+        which do not apply to single-dish total-power data.
+      - ``None`` for malformed fields (unclosed quotes, embedded ``=``,
+        unsupported ``!`` negation, or invalid ``&`` syntax).
+    """
+    if "antenna" not in fields:
         return "*"
-    if m.group("bad") is not None:
-        return None
-    raw = m.group("q") if m.group("q") is not None else m.group("u")
-    if "=" in raw:
+    raw = fields["antenna"]
+    if raw is None:
         return None
     if raw.strip() in ("", "-1", "*"):
         return "*"
+
     tokens: list[str] = []
+    saw_all = False
+    saw_cross = False
     for part in raw.split(","):
-        tok = part.split("&", 1)[0].strip()
-        if not tok:
+        item = part.strip()
+        if not item:
             continue
+        if "!" in item:
+            return None
+        if "&" in item:
+            m = _ANTENNA_AMP_RE.match(item)
+            if m is None:
+                return None
+            lhs = m.group(1).strip()
+            amps = m.group(2)
+            rhs = m.group(3).strip()
+            if not lhs or "&" in rhs or len(amps) > 2:
+                return None
+            if (amps == "&" and rhs in ("", "*")) or (
+                amps == "&&" and rhs in ("", "*", lhs)
+            ):
+                tok = lhs
+            else:
+                # Pure cross-baseline (e.g. ea01&ea05, ea01&&ea05, ea01&ea01).
+                saw_cross = True
+                continue
+        else:
+            tok = item
+
         if tok in ("*", "-1"):
-            return "*"
-        tokens.append(tok)
-    if not tokens:
+            saw_all = True
+        else:
+            tokens.append(tok)
+
+    if saw_all:
         return "*"
-    return ",".join(tokens)
+    if tokens:
+        return ",".join(tokens)
+    if saw_cross:
+        return ""
+    return None
+
+
+def _antenna_field(text: str) -> str | None:
+    """Extract the antenna name or comma-separated list from a flag command.
+
+    ``'*'`` means all antennas, ``''`` means a pure cross-baseline selection
+    that applies to no single-dish antenna, and ``None`` signals a malformed
+    or unsupported field (unclosed quote, embedded ``=``, or ``!`` negation).
+    """
+    return _antenna_from_fields(_parse_casa_fields(text))
+
+
+def _parse_timerange_fields(
+    fields: dict[str, str | None],
+) -> tuple[float, float] | None:
+    """Extract (t_start, t_end) in MJD-seconds from parsed CASA fields."""
+    raw = fields.get("timerange")
+    if not raw:
+        return None
+    parts = raw.split("~")
+    if len(parts) != 2:
+        return None
+    try:
+        return _ymd_to_mjd_sec(parts[0]), _ymd_to_mjd_sec(parts[1])
+    except ValueError:
+        return None
 
 
 def _parse_timerange(text: str) -> tuple[float, float] | None:
     """Extract (t_start, t_end) in MJD-seconds from a timerange field."""
-    m = _TIMERANGE_RE.search(text)
-    if m is None:
-        return None
-    try:
-        return _ymd_to_mjd_sec(m.group("t0")), _ymd_to_mjd_sec(m.group("t1"))
-    except ValueError:
-        return None
+    return _parse_timerange_fields(_parse_casa_fields(text))
 
 
 def _parse_command(cmd: str) -> tuple[str, float, float] | None:
     """Parse a FLAG_CMD COMMAND string → (antenna_name, t_start, t_end).
 
-    Field order is immaterial; an absent antenna field selects all antennas.
-    Returns None if no timerange is found, the times are unparseable, or the
-    antenna field is malformed — mode directives without a timerange are
-    dropped by the first route.
+    Field order is immaterial; an absent or empty antenna field selects all
+    antennas (``'*'``). Pure cross-baseline selections return ``''`` as
+    ``antenna_name`` so online flags can skip them silently. Returns None if
+    no timerange is found, the times are unparseable, or the antenna or
+    timerange field is malformed (including unsupported ``!`` negation).
     """
-    tr = _parse_timerange(cmd)
+    fields = _parse_casa_fields(cmd)
+    tr = _parse_timerange_fields(fields)
     if tr is None:
         return None
-    antenna = _antenna_field(cmd)
+    antenna = _antenna_from_fields(fields)
     if antenna is None:
         return None
     return antenna, tr[0], tr[1]
@@ -127,23 +250,28 @@ def _parse_user_line(line: str) -> tuple[str, str, float, float] | None:
 
     Fields antenna and spw default to '*' (all) when absent, empty, or '*'.
     Legacy '-1' from v2.6 flag files is also treated as 'all'.
-    Returns None if no timerange is found, the times are unparseable, or the
-    antenna field is malformed.
+    Returns None if no timerange is found, the times are unparseable, or any
+    of the antenna, spw, or timerange fields is malformed (including unclosed
+    quotes or unsupported ``!`` antenna negation).
     """
-    tr = _parse_timerange(line)
+    fields = _parse_casa_fields(line)
+    tr = _parse_timerange_fields(fields)
     if tr is None:
         return None
 
-    antenna = _antenna_field(line)
+    antenna = _antenna_from_fields(fields)
     if antenna is None:
         return None
 
-    spw_m = re.search(r"spw\s*=\s*'?(?P<v>[^'\s]*)'?", line)
-    spw = spw_m.group("v") if spw_m else "*"
-
-    # Treat empty or legacy '-1' as wildcard
-    if spw in ("", "-1"):
+    if "spw" not in fields:
         spw = "*"
+    else:
+        raw_spw = fields["spw"]
+        if raw_spw is None:
+            return None
+        spw = raw_spw.strip()
+        if spw in ("", "-1", "*"):
+            spw = "*"
 
     return antenna, spw, tr[0], tr[1]
 
@@ -182,6 +310,9 @@ def _apply_interval(
     """
     mask = (ds["time_utc"] >= t_start) & (ds["time_utc"] <= t_end)  # (scan, time)
 
+    if antenna == "":
+        return "cross-baseline selection does not apply to total-power data"
+
     if antenna != "*":
         ant_coord = ds["antenna"].astype(str)
         ant_set = set(ant_coord.values)
@@ -219,6 +350,8 @@ def _apply_intervals(
 
     acc = np.zeros((utc.shape[0], len(ant_names), utc.shape[1]), dtype=bool)
     for antenna, t_start, t_end in commands:
+        if not antenna:
+            continue
         hit = (utc >= t_start) & (utc <= t_end)
         if antenna == "*":
             acc |= hit[:, None, :]
@@ -358,7 +491,7 @@ def _apply_online_flags_ms(ds: xr.Dataset, source_path: str) -> None:
         p = _parse_command(str(cmd))
         if p is None:
             dropped.append(str(cmd))
-        else:
+        elif p[0]:
             parsed.append(p)
 
     _apply_intervals(ds, parsed)

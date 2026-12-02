@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 import xarray as xr
 
-from tests.factories import make_fitted_dataset
+from tests.factories import make_fitted_dataset, make_pwv_grid, make_tipping_dataset
 from tipopac import caltables, schema
 from tipopac.api import Result, TippingAnalysis, tipopac
 from tipopac.bands import attach_selection_attrs
@@ -512,3 +512,194 @@ def test_apply_flags_clears_shadow_and_drive_bits_and_stale_attrs_when_disabled(
     assert (ta.dataset["flag"].values[..., -2:] == schema.FlagBit.NO_DATA).all()
     assert "shadow_tolerance_m" not in ta.dataset.attrs
     assert "drive_settle_s" not in ta.dataset.attrs
+
+
+# ---------------------------------------------------------------------------
+# TippingAnalysis stateful re-run invalidation (Phase 6.7 / §5.2.4)
+# ---------------------------------------------------------------------------
+
+
+def _fittable_analysis(n_scan: int = 2, n_ant: int = 2) -> TippingAnalysis:
+    ds = make_tipping_dataset(n_scan=n_scan, n_ant=n_ant, freq_Hz=22.2e9)
+    ta = TippingAnalysis(ds, Path("fake.ms"))
+    ta._grids = {int(s): make_pwv_grid() for s in ds["scan"].values}
+    return ta
+
+
+def test_apply_flags_after_fit_invalidates_fit_outputs_and_resets_mode() -> None:
+    """Re-flagging after fit() strips stale fit vars/attrs and resets result."""
+    ta = _fittable_analysis()
+    ta.fit(mode="independent_tau", spillover_model=False, compression_fix=False)
+    assert ta.result.mode == "independent_tau"
+    assert "tau_zenith" in ta.dataset.data_vars
+    assert "sigma_tcal" in ta.dataset.data_vars
+    assert "pwv" in ta.dataset.data_vars
+    assert "pwv_grid_max_mm" in ta.dataset.attrs
+
+    ta.apply_flags(online=False, shadow=False, drive=False)
+
+    with pytest.raises(RuntimeError, match="call fit"):
+        _ = ta.result
+    for var in ("tau_zenith", "pwv", "sigma_tcal", "sigma_T0", "am_tau", "scan_group"):
+        assert var not in ta.dataset.variables
+    for attr in ("mode", "group_duration_s", "stage_b_tau_floor", "pwv_grid_max_mm"):
+        assert attr not in ta.dataset.attrs
+
+
+def test_build_atm_grids_after_fit_invalidates_fit_outputs_and_resets_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rebuilding grids after fit() clears stale fit outputs and resets result."""
+    ds = make_tipping_dataset(n_scan=2, n_ant=2, freq_Hz=22.2e9)
+    ds["atm_pressure"] = (
+        ("scan", "atm_level"),
+        np.broadcast_to(np.array([85000.0, 50000.0]), (2, 2)).copy(),
+    )
+    ds["atm_temperature"] = (
+        ("scan", "atm_level"),
+        np.full((2, 2), 270.0, dtype=np.float32),
+    )
+    ds["atm_h2o_vmr"] = (
+        ("scan", "atm_level"),
+        np.full((2, 2), 1e-3, dtype=np.float32),
+    )
+    ds.attrs["atm_profile_source"] = "afgl_midlatitude_summer"
+
+    monkeypatch.setattr(
+        "tipopac.atmgrid.build_pwv_grid", lambda *a, **kw: make_pwv_grid()
+    )
+    ta = TippingAnalysis(ds, Path("fake.ms"))
+    ta.build_atm_grids()
+    ta.fit(mode="independent_tau", spillover_model=False, compression_fix=False)
+    assert ta.result.mode == "independent_tau"
+
+    ta.build_atm_grids(pwv_step_mm=1.0)
+    with pytest.raises(RuntimeError, match="call fit"):
+        _ = ta.result
+    assert "tau_zenith" not in ta.dataset.data_vars
+    assert "pwv" not in ta.dataset.data_vars
+    assert "mode" not in ta.dataset.attrs
+
+
+def test_fetch_atm_profile_reruns_on_changed_params_and_invalidates_downstream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Same (source, afgl_climatology) is a no-op; changed args replace profile and clear grids/fits."""
+    calls: list[tuple[str, str]] = []
+
+    def _fake_attach(
+        ds: xr.Dataset, *, source: str = "open-meteo", afgl_climatology: str = "auto"
+    ) -> None:
+        calls.append((source, afgl_climatology))
+        n_scan = ds.sizes["scan"]
+        # Vary atm_level length between calls to ensure old atm_level dim is cleared cleanly.
+        n_lvl = 3 if afgl_climatology == "midlatitude_summer" else 5
+        ds["atm_pressure"] = (
+            ("scan", "atm_level"),
+            np.broadcast_to(
+                np.linspace(85000.0, 10000.0, n_lvl), (n_scan, n_lvl)
+            ).copy(),
+        )
+        ds["atm_temperature"] = (
+            ("scan", "atm_level"),
+            np.full((n_scan, n_lvl), 270.0, dtype=np.float32),
+        )
+        ds["atm_h2o_vmr"] = (
+            ("scan", "atm_level"),
+            np.full((n_scan, n_lvl), 1e-3, dtype=np.float32),
+        )
+        ds.attrs["atm_profile_source"] = f"{source}_{afgl_climatology}"
+        if source == "open-meteo":
+            ds.attrs["open_meteo_query"] = '{"ok": true}'
+            ds.coords["cloud_layer"] = ["total", "low", "mid", "high"]
+            ds["cloud_cover"] = (
+                ("scan", "cloud_layer"),
+                np.zeros((n_scan, 4), dtype=np.float32),
+            )
+
+    monkeypatch.setattr("tipopac.atmosphere.attach_profile", _fake_attach)
+    monkeypatch.setattr(
+        "tipopac.atmgrid.build_pwv_grid", lambda *a, **kw: make_pwv_grid()
+    )
+
+    ta = TippingAnalysis(
+        make_tipping_dataset(n_scan=2, n_ant=2, freq_Hz=22.2e9), Path("fake.ms")
+    )
+    ta.fetch_atm_profile(source="open-meteo", afgl_climatology="midlatitude_summer")
+    ta.build_atm_grids()
+    ta.fit(mode="independent_tau", spillover_model=False, compression_fix=False)
+    assert len(calls) == 1
+    assert "cloud_cover" in ta.dataset.data_vars
+    assert "open_meteo_query" in ta.dataset.attrs
+
+    # Repeat with identical request: no-op, grids and fit stay intact.
+    ta.fetch_atm_profile(source="open-meteo", afgl_climatology="midlatitude_summer")
+    assert len(calls) == 1
+    assert ta._grids
+    assert ta.result.mode == "independent_tau"
+
+    # Change (source, afgl_climatology): replaces profile (new atm_level size),
+    # drops stale open-meteo/cloud attrs, clears _grids and fit outputs.
+    ta.fetch_atm_profile(source="afgl", afgl_climatology="midlatitude_winter")
+    assert calls == [
+        ("open-meteo", "midlatitude_summer"),
+        ("afgl", "midlatitude_winter"),
+    ]
+    assert ta.dataset.sizes["atm_level"] == 5
+    assert ta.dataset.attrs["atm_profile_source"] == "afgl_midlatitude_winter"
+    assert "open_meteo_query" not in ta.dataset.attrs
+    assert "cloud_cover" not in ta.dataset.data_vars
+    assert ta._grids == {}
+    assert "pwv_model" not in ta.dataset.data_vars
+    assert "tau_zenith" not in ta.dataset.data_vars
+    with pytest.raises(RuntimeError, match="call fit"):
+        _ = ta.result
+
+
+def test_fit_strips_prefitted_stage_c_vars_when_wrapping_fitted_dataset() -> None:
+    """Wrapping an already-fitted Dataset still strips stale Stage-C vars on refit."""
+    first = _fittable_analysis(n_scan=2, n_ant=3)
+    first.fit(mode="independent_tau", spillover_model=False, compression_fix=False)
+    prefitted = first.dataset
+    assert "sigma_tcal" in prefitted.data_vars
+    assert "sigma_T0" in prefitted.data_vars
+    assert prefitted.attrs["mode"] == "independent_tau"
+
+    # Fresh TippingAnalysis wrapping the already-fitted dataset starts with empty _fit_vars.
+    ta = TippingAnalysis(prefitted, Path("fake.ms"))
+    ta._grids = {int(s): make_pwv_grid() for s in prefitted["scan"].values}
+    ta.fit(mode="independent_tau_solve", spillover_model=False, compression_fix=False)
+
+    assert "sigma_tcal" not in ta.dataset.data_vars
+    assert "sigma_T0" not in ta.dataset.data_vars
+    assert ta.dataset.attrs["mode"] == "independent_tau_solve"
+    assert ta.result.mode == "independent_tau_solve"
+
+
+def test_fit_partial_exception_resets_mode_and_cleans_up_on_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A mid-fit exception resets result and never loses track of partial fit vars."""
+    ta = _fittable_analysis()
+    ta.fit(mode="independent_tau", spillover_model=False, compression_fix=False)
+    assert ta.result.mode == "independent_tau"
+    assert "sigma_tcal" in ta.dataset.data_vars
+
+    def _boom(ds: xr.Dataset, *args: Any, **kwargs: Any) -> None:
+        ds["_partial_marker"] = (("scan",), np.ones(ds.sizes["scan"]))
+        raise RuntimeError("stage b failed")
+
+    monkeypatch.setattr("tipopac.anchor.attach_stage_b", _boom)
+    with pytest.raises(RuntimeError, match="stage b failed"):
+        ta.fit(mode="independent_tau", spillover_model=False, compression_fix=False)
+
+    with pytest.raises(RuntimeError, match="call fit"):
+        _ = ta.result
+    assert "_partial_marker" in ta._fit_vars
+
+    monkeypatch.undo()
+    ta.fit(mode="independent_tau_solve", spillover_model=False, compression_fix=False)
+    assert "_partial_marker" not in ta.dataset.data_vars
+    assert "sigma_tcal" not in ta.dataset.data_vars
+    assert "sigma_T0" not in ta.dataset.data_vars
+    assert ta.result.mode == "independent_tau_solve"

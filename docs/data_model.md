@@ -98,6 +98,7 @@ the schema.
 | `dish_diameter` | `antenna` | m |
 | `scan_time_start`, `scan_time_end` | `scan` | UTC MJD seconds |
 | `time_utc` | `scan, time` | Per-sample UTC, MJD seconds; NaN at the padding |
+| `group` | `group` | Stage-B time group index, int32 (after the fit) |
 | `scan_group` | `scan` | Stage-B group of each scan (after the fit) |
 | `group_time_start`, `group_time_end` | `group` | UTC MJD seconds (after the fit) |
 
@@ -169,7 +170,11 @@ samples, the shadow tolerance, and the drive settle time.
 - The `time` axis is local to each scan and padded with NaN; it is not a
   multi-index. Every reduction over `time` must apply the flag mask through
   `tipopac.schema.apply_flags(ds, var)`, not by direct indexing of
-  `ds[var]`.
+  `ds[var]`. The two sanctioned exceptions are `fit.valid_samples` (the
+  joint R/L numpy mask shared by Stage A and Stage C) and station-level
+  weather (`weather_T`, `weather_P`, `weather_RH`), which skips the NaN pad
+  without collapsing per-antenna flags (`tipopac.schema.surface_T_mean` is
+  the canonical surface-temperature reduction).
 - The `antenna` dimension is kept even where the fit mode makes it
   degenerate, so array shapes do not depend on the mode.
 
@@ -208,9 +213,14 @@ A user flag file has one command per line, with CASA-style fields:
 antenna='ea05' spw='0~3,8' timerange='2024/05/17/10:00:00~2024/05/17/10:05:00'
 ```
 
-`timerange` is required. An absent, empty, `*` or `-1` antenna or spw field
-selects all. The spw field accepts lists and `a~b` ranges. A line that does
-not parse, or that selects no data, is logged as a warning.
+`timerange` is required. Field values may be single- or double-quoted (with
+optional spaces inside quotes) or unquoted; an absent, empty, `*` or `-1`
+antenna or spw field selects all. The `antenna` field accepts
+comma-separated antenna lists (e.g. `antenna='ea01, ea05'`) and
+autocorrelation wildcards (`ea05&`, `ea05&*`, `ea05&&*`, `ea05&&ea05`);
+pure cross-baselines (`ea01&ea05`) and `!` negation are not applied and
+log a warning. The `spw` field accepts lists and `a~b` ranges. A line that
+does not parse, or that selects no data, is logged as a warning.
 
 ### Shadowing
 
@@ -246,13 +256,23 @@ tolerance is 0 m.
 
 Two CASA calibration tables are written by default, for either input
 format: an opacity table in the `TOpac` format that `applycal` accepts
-directly, and a noise-diode table in the `CALDEVICE` format. The
-noise-diode table holds the Stage-C value of each scan; average these over
+directly, and a noise-diode table in the `CALDEVICE` format. Because sky
+opacity is antenna-independent and `applycal` drops antennas missing from
+a `TOpac` table, `write_opacity` emits rows for every antenna in the
+source `ANTENNA` table even when the dataset was sliced to a subset of
+antennas; `write_tcal` stays scoped to the dataset's antennas. Both
+writers validate dataset antenna names and spectral-window IDs against the
+source before touching an existing output table (and refuse to overwrite
+non-table directories, symlinks, the source, or the working directory).
+The noise-diode table holds the Stage-C value of each scan; average these over
 many scans before using them as a correction.
 
 For an SDM, the writers build each table from a stored schema and create
 the antenna and spectral-window metadata from the SDM tables, so an archive
 SDM gives a table that `applycal` can use without an intermediate
-MeasurementSet. Tables written from an SDM and from the corresponding
-MeasurementSet are identical in all populated columns, including the
-subtables.
+MeasurementSet. Given the same canonical dataset, tables written via the
+SDM and MeasurementSet paths are bit-identical in all populated columns,
+including the subtables; independent reads of an SDM versus its
+MeasurementSet can differ by 1–4 scan-boundary samples (`Scan.xml` vs.
+`msmd.timesforscan`), where leading samples fall inside the `DRIVE` flag
+and trailing samples are mostly still in the drive.
