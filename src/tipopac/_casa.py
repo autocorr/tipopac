@@ -7,15 +7,25 @@ from types import ModuleType
 
 
 def silence_casa_log() -> None:
-    """Route the CASA log sink to os.devnull; call before importing casatools.
+    """Route the CASA log sink to os.devnull and disable auto-updates.
 
-    `casatools` opens `casa-<timestamp>.log` in the working directory at
-    import time. Leaving `logfile` unset (`None`) also drops the file, but
-    then casaconfig's start-up messages go to the terminal instead.
+    Call before importing ``casatools``. ``casatools`` opens
+    ``casa-<timestamp>.log`` in the working directory at import time;
+    leaving ``logfile`` unset (``None``) also drops the file, but then
+    ``casaconfig``'s start-up messages go to the terminal instead.
+    Disabling ``measures_auto_update`` and ``data_auto_update`` avoids
+    import-time update failures in read-only or HPC environments where
+    ``~/.casa/data`` is shared or non-writable. No-op if ``casaconfig``
+    is not installed.
     """
-    from casaconfig import config
+    try:
+        from casaconfig import config
+    except ImportError:
+        return
 
     config.logfile = os.devnull  # ty: ignore[unresolved-attribute]
+    config.measures_auto_update = False  # ty: ignore[unresolved-attribute]
+    config.data_auto_update = False  # ty: ignore[unresolved-attribute]
 
 
 def import_casatools() -> ModuleType:

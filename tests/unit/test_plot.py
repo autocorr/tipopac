@@ -1393,3 +1393,102 @@ def test_residual_rms_heatmap_ignores_unflagged_horizon_zenith_angles() -> None:
     val = float(metric.values[0, 0, 0])
     assert np.isfinite(val)
     assert val < 50.0
+
+
+def test_elevation_curve_derives_domain_and_grid_from_wide_za_range() -> None:
+    """Samples outside [30, 70] deg must not be clipped on either x-axis or model line."""
+    ds = _make_plot_ds(n_scan=1, n_ant=1, n_spw=1, success=True)
+    ds["zenith_angle"].values[0, 0, :] = [15.0, 30.0, 50.0, 70.0, 82.0]
+
+    chart = PlotData(ds).elevation_curve(scan=1, antenna="ea01", spw=0).build()
+    spec = chart.to_dict()
+    x_domain = spec["layer"][0]["encoding"]["x"]["scale"]["domain"]
+    z_lo, z_hi = x_domain
+    assert z_lo < 15.0
+    assert z_hi > 82.0
+    assert z_lo >= 0.0
+    assert z_hi < 89.0
+
+    model_df = chart.layer[1].data
+    assert not model_df["Tsys"].isna().any()
+    assert float(model_df["zenith_angle"].min()) == pytest.approx(z_lo, abs=0.02)
+    assert float(model_df["zenith_angle"].max()) == pytest.approx(z_hi, abs=0.02)
+    svg = vl_convert.vegalite_to_svg(chart.to_json())
+    assert svg.startswith("<svg")
+
+
+def test_elevation_curve_single_point_flat_za_has_strictly_increasing_domain() -> None:
+    """A flat-ZA or single-sample cell still produces a valid non-degenerate domain."""
+    ds = _make_plot_ds(n_scan=1, n_ant=1, n_spw=1, success=True)
+    ds["zenith_angle"].values[0, 0, :] = 45.0
+
+    chart = PlotData(ds).elevation_curve(scan=1, antenna="ea01", spw=0).build()
+    spec = chart.to_dict()
+    z_lo, z_hi = spec["layer"][0]["encoding"]["x"]["scale"]["domain"]
+    assert z_lo < 45.0 < z_hi
+    assert z_hi - z_lo >= 2.0
+    assert vl_convert.vegalite_to_svg(chart.to_json()).startswith("<svg")
+
+
+def test_elevation_curve_empty_cell_falls_back_cleanly() -> None:
+    """When all samples are flagged, ElevationCurve falls back to [30, 75] deg."""
+    ds = _make_plot_ds(n_scan=1, n_ant=1, n_spw=1, success=True)
+    ds["flag"].values[:] = 1
+
+    chart = PlotData(ds).elevation_curve(scan=1, antenna="ea01", spw=0).build()
+    spec = chart.to_dict()
+    assert spec["layer"][0]["encoding"]["x"]["scale"]["domain"] == [30.0, 75.0]
+    assert len(chart.layer[0].data) == 0
+    assert len(chart.layer[1].data) > 0
+    assert vl_convert.vegalite_to_svg(chart.to_json()).startswith("<svg")
+
+
+def test_residual_rms_heatmap_preserves_sub_5mk_precision_and_positive_domain() -> None:
+    """Sub-0.005 K RMS must not round to 0.0 and must carry a valid log color domain."""
+    import re
+
+    from tipopac.physics import predicted_tsys
+
+    ds = _make_plot_ds(n_scan=1, n_ant=2, n_spw=1, success=True)
+    pred = predicted_tsys(ds).values
+    ds["Tsys"].values[0, 0, :, :, :] = pred[0, 0, :, :, :] + 0.002
+    ds["Tsys"].values[0, 1, :, :, :] = pred[0, 1, :, :, :] + 2.0
+
+    heatmap = PlotData(ds).residual_rms_heatmap(scans=1)
+    metric = heatmap._metric_array()
+    assert float(metric.sel(scan=1, antenna="ea01", spw=0)) == pytest.approx(
+        0.002, abs=1e-4
+    )
+
+    chart = heatmap.build()
+    spec = chart.to_dict()
+    scale = spec["encoding"]["color"]["scale"]
+    assert scale["type"] == "log"
+    assert scale["domainMin"] > 0.0
+    assert scale["domainMax"] > scale["domainMin"]
+    assert scale["clamp"] is True
+
+    svg = vl_convert.vegalite_to_svg(chart.to_json())
+    m = re.search(r'class="mark-rect role-mark marks".*?</g>', svg, re.S)
+    assert m is not None
+    fills = re.findall(r'fill="([^"]+)"', m.group(0))
+    assert len(fills) == 2
+    assert fills[0] != fills[1]
+
+
+def test_residual_rms_heatmap_all_zero_has_valid_log_domain() -> None:
+    """Exact-zero RMS cells keep residual_rms_K == 0.0 and a valid positive log scale."""
+    from tipopac.physics import predicted_tsys
+
+    ds = _make_plot_ds(n_scan=1, n_ant=1, n_spw=1, success=True)
+    ds["Tsys"].values[:] = predicted_tsys(ds).values
+
+    chart = PlotData(ds).residual_rms_heatmap(scans=1).build()
+    spec = chart.to_dict()
+    [row] = spec["datasets"][spec["data"]["name"]]
+    assert row["residual_rms_K"] == 0.0
+    scale = spec["encoding"]["color"]["scale"]
+    assert scale["type"] == "log"
+    assert scale["domainMin"] > 0.0
+    assert scale["domainMax"] > scale["domainMin"]
+    assert vl_convert.vegalite_to_svg(chart.to_json()).startswith("<svg")

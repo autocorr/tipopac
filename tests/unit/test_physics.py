@@ -165,3 +165,73 @@ def test_predicted_tsys_masks_horizon_and_subhorizon_zenith_angles() -> None:
 
     assert np.isfinite(pred.values[0, 0, 0, :, 0]).all()
     assert np.isnan(pred.values[0, 0, 0, :, 1:5]).all()
+
+
+@pytest.mark.parametrize("nu_Hz", [1e6, 1e9])
+def test_k2nt_low_frequency_taylor_precision(nu_Hz: float) -> None:
+    """At low frequency (small x = hν/kT), expm1 preserves full float64 precision."""
+    import xarray as xr
+
+    T = 300.0
+    x = _H * nu_Hz / (_K * T)
+    # T * x / (exp(x) - 1) = T * (1 - x/2 + x^2/12 - x^4/720 + ...)
+    expected = T * (1.0 - 0.5 * x + (x**2) / 12.0)
+    got = float(k2nt(T, nu_Hz))
+    assert got == pytest.approx(expected, rel=1e-13, abs=0.0)
+
+    # Also verify xarray.DataArray input keeps its DataArray type and value.
+    da = xr.DataArray([nu_Hz], dims=("spw",), coords={"spw": [0]})
+    da_res = k2nt(T, da)
+    assert isinstance(da_res, xr.DataArray)
+    assert float(da_res.values[0]) == pytest.approx(expected, rel=1e-13, abs=0.0)
+
+
+def test_predicted_tsys_polarization_slices_in_gauge_mode() -> None:
+    """predicted_tsys must align R/L signs across single, reversed, and scalar slices."""
+    from tests.factories import make_fitted_dataset
+    from tipopac.physics import predicted_tsys
+
+    ds = make_fitted_dataset(n_scan=1, n_ant=1, n_spw=1)
+    ds.attrs["mode"] = "independent_tau"
+    # Give R and L distinct T0_tip and non-zero rho so any sign swap is obvious.
+    ds["T0_tip"].values[0, 0, 0, :] = [42.0, 58.0]
+    ds["rho"].values[0, 0, 0] = 0.35
+
+    full = predicted_tsys(ds)
+
+    # Single-element list slices
+    pred_L_list = predicted_tsys(ds.sel(polarization=["L"]))
+    assert pred_L_list.sizes["polarization"] == 1
+    assert list(pred_L_list["polarization"].values) == ["L"]
+    np.testing.assert_allclose(
+        pred_L_list.values, full.sel(polarization=["L"]).values, rtol=1e-12
+    )
+
+    pred_R_list = predicted_tsys(ds.sel(polarization=["R"]))
+    assert pred_R_list.sizes["polarization"] == 1
+    assert list(pred_R_list["polarization"].values) == ["R"]
+    np.testing.assert_allclose(
+        pred_R_list.values, full.sel(polarization=["R"]).values, rtol=1e-12
+    )
+
+    # Reversed polarization order
+    pred_rev = predicted_tsys(ds.sel(polarization=["L", "R"]))
+    assert list(pred_rev["polarization"].values) == ["L", "R"]
+    np.testing.assert_allclose(
+        pred_rev.values, full.sel(polarization=["L", "R"]).values, rtol=1e-12
+    )
+
+    # Scalar polarization slice (must NOT broadcast back to polarization dim of size 2)
+    pred_L_scalar = predicted_tsys(ds.sel(polarization="L"))
+    assert "polarization" not in pred_L_scalar.dims
+    assert str(pred_L_scalar["polarization"].values) == "L"
+    np.testing.assert_allclose(
+        pred_L_scalar.values, full.sel(polarization="L").values, rtol=1e-12
+    )
+
+    pred_R_scalar = predicted_tsys(ds.sel(polarization="R"))
+    assert "polarization" not in pred_R_scalar.dims
+    assert str(pred_R_scalar["polarization"].values) == "R"
+    np.testing.assert_allclose(
+        pred_R_scalar.values, full.sel(polarization="R").values, rtol=1e-12
+    )

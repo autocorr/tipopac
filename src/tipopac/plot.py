@@ -34,7 +34,7 @@ import xarray as xr
 
 from tipopac.anchor import pwv_at_bound
 from tipopac.compression import applied_beta
-from tipopac.physics import predicted_tsys
+from tipopac.physics import ZENITH_MAX_DEG, predicted_tsys
 from tipopac.schema import (
     SchemaError,
     antenna_weighted_tau,
@@ -71,12 +71,16 @@ _log = logging.getLogger(__name__)
 # tooltipped points.
 alt.data_transformers.disable_max_rows()
 
-# ZA grid for model curves in elevation_curve. 60 samples across 30–75°
-# is ~13 px between samples at the 800-px chart width — visually smooth.
-_Z_GRID: np.ndarray = np.linspace(30.0, 75.0, 60)
+# Fallback ZA domain [deg] and grid density for ElevationCurve when a cell has
+# no valid zenith-angle samples.
+_ELEV_CURVE_FALLBACK_Z_DOMAIN: tuple[float, float] = (30.0, 75.0)
+_ELEV_CURVE_N_GRID: int = 60
 
-# Upper bound on the residual-RMS heatmap colour scale [K]; the scale tops
-# out at min(data max, this) so a few outliers don't wash out the range.
+# Lower/upper bounds on the residual-RMS heatmap log colour scale [K].
+# A positive floor lets exact-zero and sub-millikelvin cells clamp cleanly to
+# the bottom of viridis without collapsing Vega-Lite's log scale; the upper
+# bound prevents a few outliers from washing out the range.
+_RESIDUAL_RMS_COLOR_MIN_K: float = 1e-3
 _RESIDUAL_RMS_COLOR_MAX_K: float = 100.0
 
 _TAU_Y_DOMAIN: tuple[float, float] = (3e-3, 1.0)
@@ -564,6 +568,19 @@ class ElevationCurve(Plot):
             dropna=["Tsys", "zenith_angle"],
             keep=["polarization", "zenith_angle", "Tsys", "time_utc"],
         )
+        valid_za = df["zenith_angle"].to_numpy(dtype=np.float64)
+        valid_za = valid_za[
+            np.isfinite(valid_za) & (valid_za >= 0.0) & (valid_za < ZENITH_MAX_DEG)
+        ]
+        if valid_za.size > 0:
+            z_min = float(valid_za.min())
+            z_max = float(valid_za.max())
+            pad = max(1.0, 0.05 * (z_max - z_min))
+            z_lo = max(0.0, z_min - pad)
+            z_hi = min(ZENITH_MAX_DEG - 0.1, z_max + pad)
+        else:
+            z_lo, z_hi = _ELEV_CURVE_FALLBACK_Z_DOMAIN
+
         _round(df, zenith_angle=2, Tsys=2, time_utc=1)
 
         tau0 = float(cell["tau_zenith"])
@@ -572,13 +589,16 @@ class ElevationCurve(Plot):
         T0_L = float(cell["T0_tip"].sel(polarization="L"))
         c_ratio = float(np.exp(cell["rho"]))
 
+        z_vals = np.linspace(z_lo, z_hi, _ELEV_CURVE_N_GRID)
         z_grid = xr.DataArray(
-            _Z_GRID, dims=("zenith_angle",), coords={"zenith_angle": _Z_GRID}
+            z_vals, dims=("zenith_angle",), coords={"zenith_angle": z_vals}
         )
         pred = predicted_tsys(cell, z_deg=z_grid).rename("Tsys")
-        model_df = pred.to_dataframe().reset_index()[
-            ["zenith_angle", "Tsys", "polarization"]
-        ]
+        model_df = (
+            pred.to_dataframe()
+            .reset_index()[["zenith_angle", "Tsys", "polarization"]]
+            .dropna(subset=["Tsys"])
+        )
         _round(model_df, zenith_angle=2, Tsys=2)
 
         pol_scale = alt.Scale(
@@ -587,14 +607,22 @@ class ElevationCurve(Plot):
         x_enc = alt.X(
             "zenith_angle:Q",
             title="Zenith angle [deg]",
-            scale=alt.Scale(domain=[30, 70], nice=False),
+            scale=alt.Scale(domain=[z_lo, z_hi], nice=False),
+        )
+        y_vals = df["Tsys"] if not df.empty else model_df["Tsys"]
+        y_vals = y_vals[np.isfinite(y_vals)]
+        y_scale = (
+            alt.Scale(
+                domain=[float(y_vals.min()) / 1.05, float(y_vals.max()) * 1.05],
+                nice=False,
+            )
+            if not y_vals.empty
+            else alt.Scale(nice=False)
         )
         y_enc = alt.Y(
             "Tsys:Q",
             title="System Temperature [K]",
-            scale=alt.Scale(
-                domain=[df.Tsys.min() / 1.05, df.Tsys.max() * 1.05], nice=False
-            ),
+            scale=y_scale,
         )
 
         scatter = (
@@ -1158,16 +1186,33 @@ class ResidualRmsHeatmap(_Heatmap):
         return "residual_rms_K"
 
     def _metric_array(self) -> xr.DataArray:
-        pred = predicted_tsys(self.ds_sub)
-        resid = apply_flags(self.ds_sub, "Tsys") - pred
-        rms = (resid**2).mean(dim=("polarization", "time")) ** 0.5
-        return rms.astype(np.float64).round(2)
+        tsys = apply_flags(self.ds_sub, "Tsys")
+        pred = predicted_tsys(self.ds_sub).astype(tsys.dtype)
+        resid = (tsys - pred).astype(np.float64)
+        return (resid**2).mean(dim=("polarization", "time")) ** 0.5
 
     def _color_encoding(self, metric: xr.DataArray) -> alt.Color:
-        vmax = min(float(metric.max()), _RESIDUAL_RMS_COLOR_MAX_K)
+        vals = metric.values[np.isfinite(metric.values)]
+        pos = vals[vals > 0.0]
+        if pos.size > 0 and not (vals <= 0.0).any():
+            vmin = min(
+                max(float(pos.min()), _RESIDUAL_RMS_COLOR_MIN_K),
+                _RESIDUAL_RMS_COLOR_MAX_K / 10.0,
+            )
+        else:
+            vmin = _RESIDUAL_RMS_COLOR_MIN_K
+        max_val = float(pos.max()) if pos.size > 0 else 0.0
+        raw_max = min(max_val, _RESIDUAL_RMS_COLOR_MAX_K)
+        vmax = raw_max if raw_max > vmin else vmin * 10.0
         return alt.Color(
             "residual_rms_K:Q",
-            scale=alt.Scale(type="log", scheme="viridis", domainMax=vmax, clamp=True),
+            scale=alt.Scale(
+                type="log",
+                scheme="viridis",
+                domainMin=vmin,
+                domainMax=vmax,
+                clamp=True,
+            ),
             legend=alt.Legend(title="Residual RMS [K]"),
         )
 

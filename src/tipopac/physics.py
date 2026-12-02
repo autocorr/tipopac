@@ -8,7 +8,7 @@ from __future__ import annotations
 import numpy as np
 import xarray as xr
 
-from tipopac.schema import surface_T_mean
+from tipopac.schema import POL_VALUES, surface_T_mean
 
 # Scalar-or-array type accepted by all public functions here. DataArray is
 # included so callers can keep xarray's broadcast-by-dim-name semantics.
@@ -38,7 +38,7 @@ def k2nt(T_K: _Numeric, nu_Hz: _Numeric) -> _Numeric:
     In the Rayleigh-Jeans limit (hν ≪ kT) this approaches T_K.
     """
     x = _H * nu_Hz / (_K * T_K)
-    return T_K * x / (np.exp(x) - 1.0)
+    return T_K * x / np.expm1(x)
 
 
 def tsys_model(
@@ -92,7 +92,13 @@ def predicted_tsys(
         z_deg = ds["zenith_angle"]
     z_deg = z_deg.where((z_deg >= 0.0) & (z_deg < ZENITH_MAX_DEG))
     if ds.attrs.get("mode") in _GAUGE_MODES:
-        sign = xr.DataArray([-0.5, 0.5], dims="polarization")
+        sign = xr.DataArray(
+            [-0.5, 0.5],
+            dims="polarization",
+            coords={"polarization": list(POL_VALUES)},
+        )
+        if "polarization" in ds.coords:
+            sign = sign.sel(polarization=ds["polarization"])
         c = np.exp(sign * ds["rho"])
     else:
         ratio = ds["tcal_fit"] / ds["tcal_ref"]
