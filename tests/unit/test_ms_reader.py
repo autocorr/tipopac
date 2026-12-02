@@ -172,6 +172,210 @@ def test_apply_selection_explicit_scan_dropped_by_band_filter_raises() -> None:
         )
 
 
+def test_read_weather_honors_all_flag_columns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TEMPERATURE_FLAG, PRESSURE_FLAG, and REL_HUMIDITY_FLAG mask rows to NaN."""
+    from types import SimpleNamespace
+
+    from tipopac.readers import ms as ms_module
+
+    # Unsorted TIME verifies flag masking stays aligned after sorting.
+    cols = {
+        "TIME": np.array([20.0, 10.0, 30.0]),
+        "TEMPERATURE": np.array([285.0, 280.0, 290.0]),
+        "PRESSURE": np.array([785.0, 780.0, 790.0]),  # hPa → ×100 Pa
+        "REL_HUMIDITY": np.array([50.0, 40.0, 60.0]),  # % → ÷100 frac
+        "TEMPERATURE_FLAG": np.array([False, True, False]),
+        "PRESSURE_FLAG": np.array([True, False, False]),
+        "REL_HUMIDITY_FLAG": np.array([False, False, True]),
+    }
+
+    class _Table:
+        def open(self, path: str) -> None: ...
+
+        def colnames(self) -> list[str]:
+            return list(cols.keys())
+
+        def getcol(self, name: str) -> np.ndarray:
+            return cols[name]
+
+        def close(self) -> None: ...
+
+    monkeypatch.setattr(
+        ms_module, "import_casatools", lambda: SimpleNamespace(table=_Table)
+    )
+    t, temp, pres, rh = ms_module._read_weather(Path("synth.ms"))
+    np.testing.assert_array_equal(t, [10.0, 20.0, 30.0])
+    assert np.isnan(temp[0])
+    np.testing.assert_allclose(temp[1:], [285.0, 290.0])
+    assert np.isnan(pres[1])
+    np.testing.assert_allclose(pres[[0, 2]], [78000.0, 79000.0])
+    assert np.isnan(rh[2])
+    np.testing.assert_allclose(rh[:2], [0.40, 0.50])
+
+    # Missing flag columns must still work without KeyError.
+    for k in ("TEMPERATURE_FLAG", "PRESSURE_FLAG", "REL_HUMIDITY_FLAG"):
+        cols.pop(k)
+    t2, temp2, pres2, rh2 = ms_module._read_weather(Path("synth.ms"))
+    np.testing.assert_array_equal(t2, [10.0, 20.0, 30.0])
+    np.testing.assert_allclose(temp2, [280.0, 285.0, 290.0])
+    np.testing.assert_allclose(pres2, [78000.0, 78500.0, 79000.0])
+    np.testing.assert_allclose(rh2, [0.40, 0.50, 0.60])
+
+
+def _make_fake_syspower_table(
+    rows: dict[str, np.ndarray],
+    *,
+    fail_on_query: bool = False,
+    fail_on_getcol: bool = False,
+):
+    """Build a fake casatools.table recording open/close lifecycle."""
+    events: list[str] = []
+
+    class _SubTable:
+        def nrows(self) -> int:
+            return len(rows["TIME"])
+
+        def colnames(self) -> list[str]:
+            return list(rows.keys())
+
+        def getcol(self, name: str) -> np.ndarray:
+            if fail_on_getcol:
+                raise RuntimeError("sub.getcol boom")
+            return rows[name]
+
+        def close(self) -> None:
+            events.append("sub.close")
+
+    class _Table:
+        def open(self, path: str) -> None:
+            events.append("tb.open")
+
+        def query(self, expr: str) -> _SubTable:
+            if fail_on_query:
+                raise RuntimeError("tb.query boom")
+            events.append("sub.open")
+            return _SubTable()
+
+        def close(self) -> None:
+            events.append("tb.close")
+
+    return _Table, events
+
+
+def _ms_build_kwargs(
+    *,
+    wx_t: np.ndarray,
+    wx_T: np.ndarray,
+    wx_P: np.ndarray,
+    wx_RH: np.ndarray,
+) -> dict:
+    return dict(
+        path=Path("synth.ms"),
+        ant_names=["ea01"],
+        ant_positions=np.array([[1.0, 2.0, 3.0]], dtype=np.float64),
+        dish_diameter=np.array([25.0], dtype=np.float64),
+        spw_freq=np.array([33.0e9], dtype=np.float64),
+        spw_bw=np.array([128.0e6], dtype=np.float64),
+        spw_bands=np.array(["Ka"], dtype="U4"),
+        tip_spws=[0],
+        spw_to_idx={0: 0},
+        scan_ids=[1],
+        scan_spws={1: [0]},
+        scan_t_start={1: 10.0},
+        scan_t_end={1: 25.0},
+        tcal_ref=np.full((1, 1, 2), 10.0, dtype=np.float32),
+        point_t=[np.array([10.0, 15.0, 20.0, 25.0])],
+        point_za=[np.array([20.0, 30.0, 40.0, 50.0])],
+        point_az=[np.array([180.0, 180.0, 180.0, 180.0])],
+        wx_t=wx_t,
+        wx_T=wx_T,
+        wx_P=wx_P,
+        wx_RH=wx_RH,
+        scans_requested=None,
+    )
+
+
+def test_build_dataset_weather_interp_ignores_interior_and_boundary_nans(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Interior and boundary NaNs in weather columns do not poison interpolation."""
+    from types import SimpleNamespace
+
+    from tipopac.readers import ms as ms_module
+
+    ts = np.array([10.0, 15.0, 20.0, 25.0], dtype=np.float64)
+    sp_rows = {
+        "TIME": ts,
+        "ANTENNA_ID": np.zeros(4, dtype=np.int32),
+        "SPECTRAL_WINDOW_ID": np.zeros(4, dtype=np.int32),
+        "SWITCHED_DIFF": np.ones((2, 4), dtype=np.float32),
+        "SWITCHED_SUM": np.full((2, 4), 10.0, dtype=np.float32),
+        "INTERVAL": np.ones(4, dtype=np.float64),
+    }
+    fake_table, events = _make_fake_syspower_table(sp_rows)
+    monkeypatch.setattr(
+        ms_module, "import_casatools", lambda: SimpleNamespace(table=fake_table)
+    )
+
+    ds = ms_module._build_dataset(
+        **_ms_build_kwargs(
+            wx_t=np.array([5.0, 10.0, 15.0, 20.0, 25.0]),
+            wx_T=np.array([np.nan, 280.0, np.nan, 290.0, np.nan]),
+            wx_P=np.array([np.nan, 78000.0, 78500.0, np.nan, 79500.0]),
+            wx_RH=np.array([np.nan, np.nan, np.nan, np.nan, np.nan]),
+        )
+    )
+    np.testing.assert_allclose(ds["weather_T"].values[0], [280.0, 285.0, 290.0, 290.0])
+    np.testing.assert_allclose(
+        ds["weather_P"].values[0], [78000.0, 78500.0, 79000.0, 79500.0]
+    )
+    assert np.isnan(ds["weather_RH"].values[0]).all()
+    assert events == ["tb.open", "sub.open", "sub.close", "tb.close"]
+
+
+def test_build_dataset_closes_syspower_tables_on_exception(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both SYSPOWER table and query subtable are closed when reading raises."""
+    from types import SimpleNamespace
+
+    from tipopac.readers import ms as ms_module
+
+    sp_rows = {
+        "TIME": np.array([10.0]),
+        "ANTENNA_ID": np.zeros(1, dtype=np.int32),
+        "SPECTRAL_WINDOW_ID": np.zeros(1, dtype=np.int32),
+        "SWITCHED_DIFF": np.ones((2, 1), dtype=np.float32),
+        "SWITCHED_SUM": np.full((2, 1), 10.0, dtype=np.float32),
+    }
+    wx = dict(
+        wx_t=np.array([10.0]),
+        wx_T=np.array([280.0]),
+        wx_P=np.array([78000.0]),
+        wx_RH=np.array([0.4]),
+    )
+
+    # Exception inside sub.getcol closes sub first, then tb.
+    fake_table, events = _make_fake_syspower_table(sp_rows, fail_on_getcol=True)
+    monkeypatch.setattr(
+        ms_module, "import_casatools", lambda: SimpleNamespace(table=fake_table)
+    )
+    with pytest.raises(RuntimeError, match="sub.getcol boom"):
+        ms_module._build_dataset(**_ms_build_kwargs(**wx))
+    assert events == ["tb.open", "sub.open", "sub.close", "tb.close"]
+
+    # Exception in tb.query still closes tb.
+    fake_table2, events2 = _make_fake_syspower_table(sp_rows, fail_on_query=True)
+    monkeypatch.setattr(
+        ms_module, "import_casatools", lambda: SimpleNamespace(table=fake_table2)
+    )
+    with pytest.raises(RuntimeError, match="tb.query boom"):
+        ms_module._build_dataset(**_ms_build_kwargs(**wx))
+    assert events2 == ["tb.open", "tb.close"]
+
+
 # ---------------------------------------------------------------------------
 # Slow test — requires data/tip_test.ms
 # ---------------------------------------------------------------------------

@@ -135,6 +135,226 @@ def test_fast_or_sdmpy_falls_back_on_unreadable_payload(
     assert "fast binary reader disabled" in caplog.text
 
 
+def test_read_weather_handles_optional_fields_missing_and_exists_false() -> None:
+    """Optional WeatherRow fields become NaN when absent, invalid, or *Exists=False."""
+    from types import SimpleNamespace
+
+    from tipopac.readers.sdm import _read_weather
+
+    rows = [
+        # Non-WX station row must be ignored.
+        SimpleNamespace(
+            stationId="Station_1",
+            timeInterval="5000000000 0",
+            temperature=300.0,
+            pressure=80000.0,
+            relHumidity=50.0,
+        ),
+        # Unsorted timestamps: second row chronologically, using *Exists flags.
+        SimpleNamespace(
+            stationId="Station_0",
+            timeInterval="20000000000 2000000000",
+            temperatureExists=False,
+            temperature=999.0,  # stale value ignored when *Exists is False
+            pressureExists=True,
+            pressure=78500.0,
+            relHumidityExists=False,
+            relHumidity=99.0,
+        ),
+        # First row chronologically, complete.
+        SimpleNamespace(
+            stationId="Station_0",
+            timeInterval="10000000000 2000000000",
+            temperature="280.5",
+            pressure="78000.0",
+            relHumidity="40.0",
+        ),
+        # Third row: missing attribute (AttributeError), None (TypeError), empty (ValueError).
+        SimpleNamespace(
+            stationId="Station_0",
+            timeInterval="30000000000 2000000000",
+            temperature=None,
+            relHumidity="",
+        ),
+    ]
+
+    t, temp, pres, rh = _read_weather({"Weather": rows})
+    np.testing.assert_allclose(t, [11.0, 21.0, 31.0])
+    np.testing.assert_allclose(temp[[0]], [280.5])
+    assert np.isnan(temp[1]) and np.isnan(temp[2])
+    np.testing.assert_allclose(pres[[0, 1]], [78000.0, 78500.0])
+    assert np.isnan(pres[2])
+    np.testing.assert_allclose(rh[[0]], [0.40])
+    assert np.isnan(rh[1]) and np.isnan(rh[2])
+
+
+def _make_sp_data(
+    times_ns: list[int],
+    diffs: list[float],
+    *,
+    ant_id: str = "Antenna_0",
+    spw_id: str = "SpectralWindow_0",
+) -> np.ndarray:
+    dtype = np.dtype(
+        [
+            ("antennaId", "U16"),
+            ("spectralWindowId", "U24"),
+            ("timeMid", np.int64),
+            ("interval", np.int64),
+            ("switchedPowerDifference", np.float32, (2,)),
+            ("switchedPowerSum", np.float32, (2,)),
+        ]
+    )
+    arr = np.empty(len(times_ns), dtype=dtype)
+    for k, (t_ns, d) in enumerate(zip(times_ns, diffs, strict=True)):
+        arr["antennaId"][k] = ant_id
+        arr["spectralWindowId"][k] = spw_id
+        arr["timeMid"][k] = t_ns
+        arr["interval"][k] = 1_000_000_000
+        arr["switchedPowerDifference"][k] = (d, d)
+        arr["switchedPowerSum"][k] = (10.0, 10.0)
+    return arr
+
+
+def test_build_dataset_weather_interp_skips_nans() -> None:
+    """Interior and boundary NaNs in SDM weather arrays do not poison interpolation."""
+    from tipopac.readers.sdm import _build_dataset
+
+    times_ns = [10_000_000_000, 15_000_000_000, 20_000_000_000, 25_000_000_000]
+    sp_data = _make_sp_data(times_ns, [1.0, 1.0, 1.0, 1.0])
+    ds = _build_dataset(
+        path=Path("synth.sdm"),
+        ant_names=["ea01"],
+        ant_positions=np.array([[1.0, 2.0, 3.0]], dtype=np.float64),
+        dish_diameter=np.array([25.0], dtype=np.float64),
+        spw_freq=np.array([33.0e9], dtype=np.float64),
+        spw_bw=np.array([128.0e6], dtype=np.float64),
+        spw_bands=np.array(["Ka"], dtype="U4"),
+        tip_spws=[0],
+        spw_to_idx={0: 0},
+        spw_id_to_idx={"SpectralWindow_0": 0},
+        scan_ids=[1],
+        scan_spws={1: [0]},
+        scan_bounds_ns={1: (times_ns[0], times_ns[-1])},
+        tcal_ref=np.full((1, 1, 2), 10.0, dtype=np.float32),
+        point_t=[np.array([10.0, 15.0, 20.0, 25.0])],
+        point_za=[np.array([20.0, 30.0, 40.0, 50.0])],
+        point_az=[np.array([180.0, 180.0, 180.0, 180.0])],
+        wx_t=np.array([5.0, 10.0, 15.0, 20.0, 25.0]),
+        wx_T=np.array([np.nan, 280.0, np.nan, 290.0, np.nan]),
+        wx_P=np.array([np.nan, 78000.0, 78500.0, np.nan, 79500.0]),
+        wx_RH=np.array([np.nan, np.nan, np.nan, np.nan, np.nan]),
+        sp_data=sp_data,
+        ant_id_to_idx={"Antenna_0": 0},
+        scans_requested=None,
+    )
+    np.testing.assert_allclose(ds["weather_T"].values[0], [280.0, 285.0, 290.0, 290.0])
+    np.testing.assert_allclose(
+        ds["weather_P"].values[0], [78000.0, 78500.0, 79000.0, 79500.0]
+    )
+    assert np.isnan(ds["weather_RH"].values[0]).all()
+
+
+def test_scan_bounds_exact_nanosecond_precision() -> None:
+    """Scan bounds stay exact Python ints at ~5.18e18 ns epochs (no float64 drift)."""
+    from types import SimpleNamespace
+
+    from tipopac.readers.sdm import _build_dataset, _read_scan_meta
+
+    base = 5_180_000_000_000_000_000
+    # Scan 1: float64 round-trip shifts t0 UP and t1 DOWN, which would drop
+    # boundary samples at t0 and t1 if bounds went through float64 seconds.
+    s1_t0 = base + 600
+    s1_t1 = base + 10_000_000_000 + 400
+    assert int((s1_t0 / 1e9) * 1e9) > s1_t0
+    assert int((s1_t1 / 1e9) * 1e9) < s1_t1
+
+    # Scan 2: float64 round-trip shifts t0 DOWN and t1 UP, which would leak
+    # out-of-scan samples 100 ns outside the scan bounds.
+    s2_t0 = base + 20_000_000_000 + 400
+    s2_t1 = base + 30_000_000_000 + 600
+    assert int((s2_t0 / 1e9) * 1e9) < s2_t0
+    assert int((s2_t1 / 1e9) * 1e9) > s2_t1
+
+    s1_mid = (s1_t0 + s1_t1) // 2
+    s2_mid = (s2_t0 + s2_t1) // 2
+
+    sp_data = _make_sp_data(
+        times_ns=[
+            s1_t0 - 1,  # outside scan 1
+            s1_t0,  # exact start of scan 1
+            s1_mid,  # interior of scan 1
+            s1_t1,  # exact end of scan 1
+            s1_t1 + 1,  # outside scan 1
+            s2_t0 - 100,  # outside scan 2 (inside float64-rounded window!)
+            s2_t0,  # exact start of scan 2
+            s2_mid,  # interior of scan 2
+            s2_t1,  # exact end of scan 2
+            s2_t1 + 100,  # outside scan 2 (inside float64-rounded window!)
+        ],
+        diffs=[99.0, 1.0, 2.0, 3.0, 99.0, 88.0, 4.0, 5.0, 6.0, 88.0],
+    )
+    sdm = {
+        "Scan": [
+            SimpleNamespace(
+                scanNumber="1",
+                scanIntent="DO_SKYDIP",
+                startTime=str(s1_t0),
+                endTime=str(s1_t1),
+            ),
+            SimpleNamespace(
+                scanNumber="2",
+                scanIntent="DO_SKYDIP",
+                startTime=str(s2_t0),
+                endTime=str(s2_t1),
+            ),
+        ]
+    }
+    spw_id_to_idx = {"SpectralWindow_0": 0}
+    scan_ids, scan_spws, _, _, scan_bounds_ns = _read_scan_meta(
+        sdm, sp_data, spw_id_to_idx
+    )
+    assert scan_ids == [1, 2]
+    assert scan_bounds_ns == {1: (s1_t0, s1_t1), 2: (s2_t0, s2_t1)}
+
+    pt_t = (
+        np.array([s1_t0, s1_mid, s1_t1, s2_t0, s2_mid, s2_t1], dtype=np.float64) / 1e9
+    )
+    ds = _build_dataset(
+        path=Path("synth.sdm"),
+        ant_names=["ea01"],
+        ant_positions=np.array([[1.0, 2.0, 3.0]], dtype=np.float64),
+        dish_diameter=np.array([25.0], dtype=np.float64),
+        spw_freq=np.array([33.0e9], dtype=np.float64),
+        spw_bw=np.array([128.0e6], dtype=np.float64),
+        spw_bands=np.array(["Ka"], dtype="U4"),
+        tip_spws=[0],
+        spw_to_idx={0: 0},
+        spw_id_to_idx=spw_id_to_idx,
+        scan_ids=scan_ids,
+        scan_spws=scan_spws,
+        scan_bounds_ns=scan_bounds_ns,
+        tcal_ref=np.full((1, 1, 2), 10.0, dtype=np.float32),
+        point_t=[pt_t],
+        point_za=[np.array([20.0, 35.0, 50.0, 20.0, 35.0, 50.0])],
+        point_az=[np.full(6, 180.0)],
+        wx_t=np.array([pt_t[0], pt_t[-1]]),
+        wx_T=np.array([285.0, 285.0]),
+        wx_P=np.array([78500.0, 78500.0]),
+        wx_RH=np.array([0.4, 0.4]),
+        sp_data=sp_data,
+        ant_id_to_idx={"Antenna_0": 0},
+        scans_requested=None,
+    )
+    assert ds.sizes["time"] == 3
+    np.testing.assert_array_equal(
+        ds["switched_diff"].values[0, 0, 0, 0], np.float32([1.0, 2.0, 3.0])
+    )
+    np.testing.assert_array_equal(
+        ds["switched_diff"].values[1, 0, 0, 0], np.float32([4.0, 5.0, 6.0])
+    )
+
+
 # ---------------------------------------------------------------------------
 # Slow tests — require data/tip_test.sdm (and data/tip_test.ms for parity).
 # ds_sdm / ds_ms come from tests/conftest.py.

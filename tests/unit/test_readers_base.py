@@ -11,6 +11,7 @@ from tipopac.readers.base import (
     _drop_empty_scans,
     _fill_missing_tcal,
     _flag_missing_pointing,
+    _interp_finite,
     _nearest_idx,
     _sample_pointing,
     _warn_missing_weather,
@@ -102,6 +103,49 @@ def test_apply_selection_raises_when_a_requested_scan_loses_every_spw() -> None:
         _apply_selection(
             *_selection_args(scans_requested=[1, 2], bands_requested=["K"])
         )
+
+
+# ---------------------------------------------------------------------------
+# _interp_finite
+# ---------------------------------------------------------------------------
+
+
+def test_interp_finite_skips_interior_nan() -> None:
+    t_src = np.array([0.0, 5.0, 10.0])
+    y_src = np.array([280.0, np.nan, 290.0])
+    t_target = np.array([0.0, 2.5, 5.0, 7.5, 10.0])
+    out = _interp_finite(t_target, t_src, y_src)
+    assert out.dtype == np.float64
+    np.testing.assert_allclose(out, [280.0, 282.5, 285.0, 287.5, 290.0])
+
+    # Non-finite source timestamp is also excluded rather than poisoning interp.
+    out_t_nan = _interp_finite(
+        t_target, np.array([0.0, np.nan, 10.0]), np.array([280.0, 999.0, 290.0])
+    )
+    np.testing.assert_allclose(out_t_nan, [280.0, 282.5, 285.0, 287.5, 290.0])
+
+
+def test_interp_finite_skips_boundary_nans() -> None:
+    t_src = np.array([0.0, 10.0, 20.0, 30.0])
+    y_src = np.array([np.nan, 100.0, 200.0, np.nan])
+    t_target = np.array([-5.0, 0.0, 15.0, 30.0, 35.0])
+    out = _interp_finite(t_target, t_src, y_src)
+    np.testing.assert_allclose(out, [100.0, 100.0, 150.0, 200.0, 200.0])
+
+
+def test_interp_finite_all_nan_or_empty_returns_all_nan() -> None:
+    t_target = np.array([1.0, 2.0, 3.0])
+    out_nan = _interp_finite(
+        t_target, np.array([0.0, 10.0]), np.array([np.nan, np.nan])
+    )
+    assert out_nan.dtype == np.float64
+    assert out_nan.shape == t_target.shape
+    assert np.isnan(out_nan).all()
+
+    out_empty = _interp_finite(t_target, np.array([]), np.array([]))
+    assert out_empty.dtype == np.float64
+    assert out_empty.shape == t_target.shape
+    assert np.isnan(out_empty).all()
 
 
 # ---------------------------------------------------------------------------

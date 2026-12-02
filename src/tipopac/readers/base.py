@@ -148,6 +148,24 @@ def _drop_empty_scans(
     return [sc for sc, _ in kept], [ts for _, ts in kept]
 
 
+def _interp_finite(
+    t_target: np.ndarray,
+    t_src: np.ndarray,
+    y_src: np.ndarray,
+) -> np.ndarray:
+    """1-D linear interpolation using only finite ``(t_src, y_src)`` samples.
+
+    Returns an all-NaN ``float64`` array matching ``t_target`` when no finite
+    source samples exist.
+    """
+    finite = np.isfinite(t_src) & np.isfinite(y_src)
+    if not finite.any():
+        return np.full(np.shape(t_target), np.nan, dtype=np.float64)
+    return np.interp(t_target, t_src[finite], y_src[finite]).astype(
+        np.float64, copy=False
+    )
+
+
 def _nearest_idx(ref_times: np.ndarray, query_times: np.ndarray) -> np.ndarray:
     """Return indices into `ref_times` nearest to each value in `query_times`."""
     idx = np.searchsorted(ref_times, query_times)

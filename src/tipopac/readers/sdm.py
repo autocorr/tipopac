@@ -30,6 +30,7 @@ from tipopac.readers.base import (
     SkydipScanInfo,
     _apply_selection,
     _drop_empty_scans,
+    _interp_finite,
     _map_ids,
     _sample_pointing,
     _scatter_syspower,
@@ -102,7 +103,7 @@ class SDMReader:
         sdm = sdmpy.SDM(str(Path(path)), use_xsd=False)
         sp_data = _fast_or_sdmpy(sdm["SysPower"], _fastbin.unpack_syspower)
         _, _, spw_bands, spw_id_to_idx = _read_spectral_window(sdm)
-        scan_ids, scan_spws, scan_t_start, _ = _read_scan_meta(
+        scan_ids, scan_spws, scan_t_start, _, _ = _read_scan_meta(
             sdm, sp_data, spw_id_to_idx
         )
 
@@ -131,11 +132,11 @@ class SDMReader:
 
         ant_names, ant_positions, dish_diameter, ant_id_to_idx = _read_antenna(sdm)
         spw_freq, spw_bw, spw_bands, spw_id_to_idx = _read_spectral_window(sdm)
-        scan_ids, scan_spws, scan_t_start, scan_t_end = _read_scan_meta(
+        scan_ids, scan_spws, scan_t_start, scan_t_end, scan_bounds_ns = _read_scan_meta(
             sdm, sp_data, spw_id_to_idx
         )
 
-        scan_ids, scan_spws, scan_t_start, scan_t_end, tip_spws = _apply_selection(
+        scan_ids, scan_spws, _, _, tip_spws = _apply_selection(
             scan_ids,
             scan_spws,
             scan_t_start,
@@ -144,6 +145,7 @@ class SDMReader:
             self._scans_requested,
             self._bands_requested,
         )
+        scan_bounds_ns = {sc: scan_bounds_ns[sc] for sc in scan_ids}
         spw_to_idx = {s: i for i, s in enumerate(tip_spws)}
 
         tcal_ref = _read_caldevice(
@@ -165,8 +167,7 @@ class SDMReader:
             spw_id_to_idx=spw_id_to_idx,
             scan_ids=scan_ids,
             scan_spws=scan_spws,
-            scan_t_start=scan_t_start,
-            scan_t_end=scan_t_end,
+            scan_bounds_ns=scan_bounds_ns,
             tcal_ref=tcal_ref,
             point_t=point_t,
             point_za=point_za,
@@ -253,11 +254,21 @@ def _read_scan_meta(
     sdm: Any,
     sp_data: np.ndarray,
     spw_id_to_idx: dict[str, int],
-) -> tuple[list[int], dict[int, list[int]], dict[int, float], dict[int, float]]:
-    """Return (scan_ids, scan_spws, scan_t_start, scan_t_end) for DO_SKYDIP scans.
+) -> tuple[
+    list[int],
+    dict[int, list[int]],
+    dict[int, float],
+    dict[int, float],
+    dict[int, tuple[int, int]],
+]:
+    """Return scan metadata and exact nanosecond bounds for DO_SKYDIP scans.
 
-    Times are MJD-seconds.  Per-scan SPW lists are SpectralWindow row indices,
-    via *spw_id_to_idx*, of the SysPower rows in that scan's time window.
+    Returns ``(scan_ids, scan_spws, scan_t_start, scan_t_end, scan_bounds_ns)``.
+    ``scan_t_start`` and ``scan_t_end`` are MJD-seconds; ``scan_bounds_ns``
+    preserves exact integer ``(t0_ns, t1_ns)`` bounds so SysPower slicing
+    avoids ``float64`` round-trip precision loss. Per-scan SPW lists are
+    SpectralWindow row indices, via *spw_id_to_idx*, of the SysPower rows in
+    that scan's time window.
     """
     scan_rows = list(sdm["Scan"])  # type: ignore[index]
 
@@ -267,6 +278,7 @@ def _read_scan_meta(
     scan_spws: dict[int, list[int]] = {}
     scan_t_start: dict[int, float] = {}
     scan_t_end: dict[int, float] = {}
+    scan_bounds_ns: dict[int, tuple[int, int]] = {}
 
     for r in sorted(skydip_rows, key=lambda x: int(str(x.scanNumber))):
         sc = int(str(r.scanNumber))
@@ -286,8 +298,9 @@ def _read_scan_meta(
         scan_spws[sc] = spw_ints
         scan_t_start[sc] = t0_ns / 1e9
         scan_t_end[sc] = t1_ns / 1e9
+        scan_bounds_ns[sc] = (t0_ns, t1_ns)
 
-    return scan_ids, scan_spws, scan_t_start, scan_t_end
+    return scan_ids, scan_spws, scan_t_start, scan_t_end, scan_bounds_ns
 
 
 def _read_caldevice(
@@ -361,6 +374,16 @@ def _read_pointing(
     return point_t, point_za, point_az
 
 
+def _optional_weather_float(row: Any, field: str) -> float:
+    """Read an optional float field from an ASDM WeatherRow; NaN if absent."""
+    if not getattr(row, f"{field}Exists", True):
+        return np.nan
+    try:
+        return float(getattr(row, field))
+    except (AttributeError, TypeError, ValueError):
+        return np.nan
+
+
 def _read_weather(
     sdm: Any,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -385,9 +408,9 @@ def _read_weather(
         t_mid_s = (t_start_ns + duration_ns // 2) / 1e9
 
         wx_t.append(t_mid_s)
-        wx_T.append(float(row.temperature))
-        wx_P.append(float(row.pressure))
-        wx_RH.append(float(row.relHumidity) / 100.0)
+        wx_T.append(_optional_weather_float(row, "temperature"))
+        wx_P.append(_optional_weather_float(row, "pressure"))
+        wx_RH.append(_optional_weather_float(row, "relHumidity") / 100.0)
 
     t_arr = np.array(wx_t, dtype=np.float64)
     order = np.argsort(t_arr)
@@ -413,8 +436,7 @@ def _build_dataset(
     spw_id_to_idx: dict[str, int],
     scan_ids: list[int],
     scan_spws: dict[int, list[int]],
-    scan_t_start: dict[int, float],
-    scan_t_end: dict[int, float],
+    scan_bounds_ns: dict[int, tuple[int, int]],
     tcal_ref: np.ndarray,
     point_t: list[np.ndarray],
     point_za: list[np.ndarray],
@@ -434,8 +456,7 @@ def _build_dataset(
     # (shared dump cadence); n_time is the maximum over scans
     scan_times: list[np.ndarray] = []
     for sc in scan_ids:
-        t0_ns = int(scan_t_start[sc] * 1e9)
-        t1_ns = int(scan_t_end[sc] * 1e9)
+        t0_ns, t1_ns = scan_bounds_ns[sc]
         mask = (sp_data["timeMid"] >= t0_ns) & (sp_data["timeMid"] <= t1_ns)
         ts_ns = np.unique(sp_data["timeMid"][mask])
         scan_times.append(ts_ns.astype(np.float64) / 1e9)
@@ -479,9 +500,9 @@ def _build_dataset(
 
         # --- weather (interpolated to SysPower timestamps) ---
         if len(wx_t) > 0:
-            weather_T[i, :n_t] = np.interp(ts, wx_t, wx_T).astype(np.float32)
-            weather_P[i, :n_t] = np.interp(ts, wx_t, wx_P).astype(np.float32)
-            weather_RH[i, :n_t] = np.interp(ts, wx_t, wx_RH).astype(np.float32)
+            weather_T[i, :n_t] = _interp_finite(ts, wx_t, wx_T).astype(np.float32)
+            weather_P[i, :n_t] = _interp_finite(ts, wx_t, wx_P).astype(np.float32)
+            weather_RH[i, :n_t] = _interp_finite(ts, wx_t, wx_RH).astype(np.float32)
 
         # --- zenith angle, azimuth (nearest Pointing sample per antenna) ---
         for a in range(n_ant):
@@ -492,8 +513,7 @@ def _build_dataset(
             )
 
         # --- SysPower: one scan-wide mask then iterate rows ---
-        t0_ns = int(scan_t_start[sc] * 1e9)
-        t1_ns = int(scan_t_end[sc] * 1e9)
+        t0_ns, t1_ns = scan_bounds_ns[sc]
         sc_mask = (sp_data["timeMid"] >= t0_ns) & (sp_data["timeMid"] <= t1_ns)
         sc_sp = sp_data[sc_mask]
 

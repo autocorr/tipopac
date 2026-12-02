@@ -26,6 +26,7 @@ from tipopac.readers.base import (
     SkydipScanInfo,
     _apply_selection,
     _drop_empty_scans,
+    _interp_finite,
     _map_ids,
     _sample_pointing,
     _scatter_syspower,
@@ -298,13 +299,17 @@ def _read_weather(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.nd
     tb = _table()
     try:
         tb.open(str(path / "WEATHER"))
+        colnames = set(tb.colnames())
         times = tb.getcol("TIME").copy()
         temp = tb.getcol("TEMPERATURE").copy().astype(np.float64)
         pres = tb.getcol("PRESSURE").copy().astype(np.float64)
         rh = tb.getcol("REL_HUMIDITY").copy().astype(np.float64)
-        if "TEMPERATURE_FLAG" in tb.colnames():
-            tflag = tb.getcol("TEMPERATURE_FLAG").astype(bool)
-            temp[tflag] = np.nan
+        if "TEMPERATURE_FLAG" in colnames:
+            temp[tb.getcol("TEMPERATURE_FLAG").astype(bool)] = np.nan
+        if "PRESSURE_FLAG" in colnames:
+            pres[tb.getcol("PRESSURE_FLAG").astype(bool)] = np.nan
+        if "REL_HUMIDITY_FLAG" in colnames:
+            rh[tb.getcol("REL_HUMIDITY_FLAG").astype(bool)] = np.nan
     finally:
         tb.close()
 
@@ -350,38 +355,40 @@ def _build_dataset(
     # per-scan time axis: unique SYSPOWER timestamps across all antennas/spws
     # (shared dump cadence); n_time is the maximum over scans
     tb = _table()
-    tb.open(str(path / "SYSPOWER"))
-
     scan_times: list[np.ndarray] = []
     scan_rows: dict[int, dict[str, np.ndarray]] = {}
-    for sc in scan_ids:
-        t_start, t_end = scan_t_start[sc], scan_t_end[sc]
-        sub = tb.query(f"TIME>={t_start} && TIME<={t_end}")
-        if sub.nrows() > 0:
-            rows = {
-                col: sub.getcol(col).copy()
-                for col in (
-                    "TIME",
-                    "ANTENNA_ID",
-                    "SPECTRAL_WINDOW_ID",
-                    "SWITCHED_DIFF",
-                    "SWITCHED_SUM",
-                )
-            }
-            rows["INTERVAL"] = (
-                sub.getcol("INTERVAL").copy()
-                if "INTERVAL" in sub.colnames()
-                else np.full(sub.nrows(), np.nan, dtype=np.float64)
+    try:
+        tb.open(str(path / "SYSPOWER"))
+        for sc in scan_ids:
+            t_start, t_end = scan_t_start[sc], scan_t_end[sc]
+            sub = tb.query(f"TIME>={t_start} && TIME<={t_end}")
+            try:
+                if sub.nrows() > 0:
+                    rows = {
+                        col: sub.getcol(col).copy()
+                        for col in (
+                            "TIME",
+                            "ANTENNA_ID",
+                            "SPECTRAL_WINDOW_ID",
+                            "SWITCHED_DIFF",
+                            "SWITCHED_SUM",
+                        )
+                    }
+                    rows["INTERVAL"] = (
+                        sub.getcol("INTERVAL").copy()
+                        if "INTERVAL" in sub.colnames()
+                        else np.full(sub.nrows(), np.nan, dtype=np.float64)
+                    )
+                    scan_rows[sc] = rows
+            finally:
+                sub.close()
+            scan_times.append(
+                np.unique(scan_rows[sc]["TIME"])
+                if sc in scan_rows
+                else np.array([], dtype=np.float64)
             )
-            scan_rows[sc] = rows
-        sub.close()
-        scan_times.append(
-            np.unique(scan_rows[sc]["TIME"])
-            if sc in scan_rows
-            else np.array([], dtype=np.float64)
-        )
-
-    tb.close()
+    finally:
+        tb.close()
     scan_ids, scan_times = _drop_empty_scans(scan_ids, scan_times, scans_requested)
     n_scan = len(scan_ids)
     n_time = max(len(t) for t in scan_times)
@@ -415,9 +422,9 @@ def _build_dataset(
 
         # --- weather (interpolated to SYSPOWER timestamps) ---
         if len(wx_t) > 0:
-            weather_T[i, :n_t] = np.interp(ts, wx_t, wx_T).astype(np.float32)
-            weather_P[i, :n_t] = np.interp(ts, wx_t, wx_P).astype(np.float32)
-            weather_RH[i, :n_t] = np.interp(ts, wx_t, wx_RH).astype(np.float32)
+            weather_T[i, :n_t] = _interp_finite(ts, wx_t, wx_T).astype(np.float32)
+            weather_P[i, :n_t] = _interp_finite(ts, wx_t, wx_P).astype(np.float32)
+            weather_RH[i, :n_t] = _interp_finite(ts, wx_t, wx_RH).astype(np.float32)
 
         # --- zenith angle, azimuth (nearest POINTING sample per antenna) ---
         for a in range(n_ant):
