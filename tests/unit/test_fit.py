@@ -517,6 +517,13 @@ def test_fit_tcal_solve_clips_the_seed_to_the_c_bounds() -> None:
     assert np.all(np.isfinite(ds["tau_zenith"].values))
 
 
+def test_fit_tcal_solve_out_of_bound_c_fails_the_whole_cell() -> None:
+    """A true c outside [_C_LO, _C_HI] at low noise gives high_chi2 on every antenna."""
+    ds = _make_tcal_ds(c_R=[1.0, 0.45, 1.0], c_L=[1.0, 2.0, 1.0], noise_K=0.002)
+    fit_dataset(ds, mode="tcal_solve", spillover_model=False)
+    assert (ds["fit_reason"].values == "high_chi2").all(), ds["fit_reason"].values
+
+
 def test_fit_tcal_solve_schema_valid() -> None:
     """After tcal_solve fit, schema.validate passes."""
     ds = _make_tcal_ds()

@@ -71,8 +71,6 @@ def _read_field_value(text: str, pos: int) -> tuple[str | None, int]:
         if end == -1:
             return None, n
         if end + 1 < n and not text[end + 1].isspace():
-            # Trailing characters attached to closing quote (or unclosed quote
-            # that matched a later field's opening quote).
             return None, n
         return text[pos + 1 : end], end + 1
 
@@ -86,14 +84,7 @@ def _read_field_value(text: str, pos: int) -> tuple[str | None, int]:
 
 
 def _parse_casa_fields(text: str) -> dict[str, str | None]:
-    """Parse whitespace-separated CASA ``key=value`` fields from *text*.
-
-    Supports single-quoted (``'...'``) and double-quoted (``"..."``) values
-    (including spaces inside quotes), unquoted values, and empty unquoted
-    ``key=`` followed by whitespace or end-of-string (stored as ``""``).
-    A key with an unclosed quote, stray quote, or malformed unquoted value
-    containing ``=`` maps to ``None`` so callers fail closed.
-    """
+    """Parse CASA ``key=value`` fields; a malformed value maps to ``None``."""
     fields: dict[str, str | None] = {}
     pos = 0
     n = len(text)
@@ -132,18 +123,7 @@ def _parse_casa_fields(text: str) -> dict[str, str | None]:
 
 
 def _antenna_from_fields(fields: dict[str, str | None]) -> str | None:
-    """Resolve the antenna selection from parsed CASA key-value fields.
-
-    Returns:
-      - ``"*"`` when absent, empty, ``"*"``, or legacy ``"-1"`` (all antennas).
-      - A comma-separated list of antenna names for concrete or autocorrelation
-        selections (stripping only ``eaXX&``, ``eaXX&*``, ``eaXX&&``,
-        ``eaXX&&*``, and ``eaXX&&eaXX``).
-      - ``""`` when all entries were pure cross-baselines (e.g. ``ea01&ea05``),
-        which do not apply to single-dish total-power data.
-      - ``None`` for malformed fields (unclosed quotes, embedded ``=``,
-        unsupported ``!`` negation, or invalid ``&`` syntax).
-    """
+    """Antenna selection: ``"*"`` for all, a comma list, ``""`` for cross-baselines only, ``None`` if malformed."""
     if "antenna" not in fields:
         return "*"
     raw = fields["antenna"]
@@ -175,7 +155,6 @@ def _antenna_from_fields(fields: dict[str, str | None]) -> str | None:
             ):
                 tok = lhs
             else:
-                # Pure cross-baseline (e.g. ea01&ea05, ea01&&ea05, ea01&ea01).
                 saw_cross = True
                 continue
         else:

@@ -323,12 +323,7 @@ def _is_shared_tau(
     *,
     rtol: float = 1e-6,
 ) -> bool:
-    """Whether *ds* carries one broadcast joint τ rather than independent per-antenna fits.
-
-    Checks ``ds.attrs["mode"]`` first; when the mode attr is absent or unknown,
-    falls back to testing whether all contributing antennas in every ``(scan, spw)``
-    with ≥ 2 valid antennas carry identical ``(tau_zenith, tau_err)``.
-    """
+    """Whether *ds* carries one broadcast joint τ rather than per-antenna fits."""
     mode = ds.attrs.get("mode")
     if mode in _SHARED_TAU_MODES:
         return True

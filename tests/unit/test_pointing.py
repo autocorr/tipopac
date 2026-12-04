@@ -363,3 +363,22 @@ def test_drive_bridges_brief_stationary_pause_without_reverse_slew() -> None:
     mask = _drive(za, settle_s=3.0)
     assert mask[:8].all()
     assert not mask[8:].any()
+
+
+def test_drive_bridges_a_short_servo_reversal() -> None:
+    """A sub-degree reversal inside the tip does not split the drive."""
+    lead = np.full(5, 30.0)
+    part1 = lead[-1] + 0.6 * np.arange(1, 31, dtype=np.float64)
+    wobble = part1[-1] - 0.25 * np.arange(1, 4, dtype=np.float64)
+    part2 = wobble[-1] + 0.6 * np.arange(1, 31, dtype=np.float64)
+    mask = _drive(np.concatenate([lead, part1, wobble, part2]), settle_s=3.0)
+    assert mask[:8].all()
+    assert not mask[8:].any()
+
+
+def test_drive_ignores_a_short_pre_slew_before_a_slow_tip() -> None:
+    """A tip below the rate threshold is not replaced by a short pre-slew."""
+    lead = np.full(2, 40.0)
+    pre = lead[-1] - 0.4 * np.arange(1, 4, dtype=np.float64)
+    tip = pre[-1] + 0.15 * np.arange(1, 91, dtype=np.float64)
+    assert not _drive(np.concatenate([lead, pre, tip])).any()

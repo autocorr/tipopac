@@ -655,6 +655,24 @@ def test_fetch_atm_profile_reruns_on_changed_params_and_invalidates_downstream(
     with pytest.raises(RuntimeError, match="call fit"):
         _ = ta.result
 
+    reloaded = TippingAnalysis(ta.dataset, Path("fake.ms"))
+    reloaded.fetch_atm_profile(source="afgl", afgl_climatology="midlatitude_winter")
+    assert len(calls) == 2
+
+
+def test_fetch_atm_profile_on_a_loaded_dataset_without_request_attr_is_a_no_op(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A dataset that already carries a profile keeps it for the default request."""
+
+    def _fail(*args: object, **kwargs: object) -> None:
+        raise AssertionError("attach_profile must not run")
+
+    monkeypatch.setattr("tipopac.atmosphere.attach_profile", _fail)
+    ds = make_tipping_dataset(n_scan=2, n_ant=2, freq_Hz=22.2e9)
+    ds["atm_pressure"] = (("scan", "atm_level"), np.full((2, 3), 8e4))
+    TippingAnalysis(ds, Path("fake.ms")).fetch_atm_profile()
+
 
 def test_fit_strips_prefitted_stage_c_vars_when_wrapping_fitted_dataset() -> None:
     """Wrapping an already-fitted Dataset still strips stale Stage-C vars on refit."""

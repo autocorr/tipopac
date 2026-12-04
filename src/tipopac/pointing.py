@@ -23,6 +23,7 @@ _GLITCH_DEG = 1.0
 _WIDTH = 5
 _DRIVE_MIN_RATE_DEG_S = 0.2
 _DRIVE_MIN_RUN = 3
+_DRIVE_MIN_TRAVEL_DEG = 2.0
 _DRIVE_TIME_TOL_S = 1e-3
 
 
@@ -154,22 +155,14 @@ def despike_encoder(ds: xr.Dataset) -> xr.Dataset:
 
 
 def _drive_span(t: np.ndarray, el: np.ndarray) -> tuple[int, int] | None:
-    """First and last index of the dominant uninterrupted tip-direction segment.
-
-    Finds sustained moving runs (length >= ``_DRIVE_MIN_RUN``,
-    ``|rate| >= _DRIVE_MIN_RATE_DEG_S``) in both directions, merges adjacent
-    same-sign runs that are not separated by an opposing qualifying run, and
-    selects the segment with the largest total elevation travel (breaking ties
-    by moving sample count). Long stationary holds (median rate 0) or reverse
-    pre-slews cannot mask, invert, or be bridged across by the selected span.
-    """
+    """First and last index of the dominant same-direction elevation drive."""
     if t.size < 2:
         return None
     dt = np.diff(t)
     with np.errstate(divide="ignore", invalid="ignore"):
         rate = np.where(dt > 0.0, np.diff(el) / dt, 0.0)
 
-    runs: list[tuple[int, int, int, float, int]] = []
+    runs: list[list] = []
     for sign in (1, -1):
         moving = np.zeros(t.size, dtype=bool)
         moving[1:] = rate * sign >= _DRIVE_MIN_RATE_DEG_S
@@ -178,55 +171,43 @@ def _drive_span(t: np.ndarray, el: np.ndarray) -> tuple[int, int] | None:
         stops = np.flatnonzero(edges == -1)
         long = stops - starts >= _DRIVE_MIN_RUN
         for start, stop in zip(starts[long], stops[long], strict=True):
-            s_i = int(start)
-            e_i = int(stop)
-            travel = float(abs(el[e_i - 1] - el[s_i - 1]))
-            runs.append((s_i, e_i, sign, travel, e_i - s_i))
-
+            s_i, e_i = int(start), int(stop)
+            runs.append([s_i, e_i, sign, float(abs(el[e_i - 1] - el[s_i - 1]))])
     if not runs:
         return None
     runs.sort(key=lambda r: r[0])
 
-    best_score: tuple[float, int] | None = None
-    best_span: tuple[int, int] | None = None
-    seg_start, seg_stop, seg_sign, seg_travel, seg_n = runs[0]
-    for start, stop, sign, travel, n_samp in runs[1:]:
-        if sign == seg_sign:
-            seg_stop = stop
-            seg_travel += travel
-            seg_n += n_samp
+    segs: list[list] = []
+    for run in runs:
+        if segs and run[2] == segs[-1][2]:
+            segs[-1][1] = run[1]
+            segs[-1][3] += run[3]
         else:
-            score = (seg_travel, seg_n)
-            if best_score is None or score > best_score:
-                best_score = score
-                best_span = (seg_start, seg_stop - 1)
-            seg_start, seg_stop, seg_sign, seg_travel, seg_n = (
-                start,
-                stop,
-                sign,
-                travel,
-                n_samp,
-            )
-    score = (seg_travel, seg_n)
-    if best_score is None or score > best_score:
-        best_span = (seg_start, seg_stop - 1)
-    return best_span
+            segs.append(run)
+    i = 1
+    while i < len(segs) - 1:
+        if segs[i][3] < _DRIVE_MIN_TRAVEL_DEG and segs[i - 1][2] == segs[i + 1][2]:
+            segs[i - 1][1] = segs[i + 1][1]
+            segs[i - 1][3] += segs[i + 1][3]
+            del segs[i : i + 2]
+        else:
+            i += 1
+
+    start, stop, _, travel = max(segs, key=lambda g: (g[3], g[1] - g[0]))
+    if travel < min(_DRIVE_MIN_TRAVEL_DEG, 0.5 * float(np.ptp(el))):
+        return None
+    return start, stop - 1
 
 
 def drive_mask(ds: xr.Dataset, settle_s: float) -> xr.DataArray:
     """Return the ``(scan, antenna, time)`` mask of samples outside the settled elevation drive.
 
-    Per (scan, antenna), the drive spans the dominant uninterrupted
-    same-direction segment of qualifying runs (each at least
-    `_DRIVE_MIN_RUN` samples whose encoder elevation rate since the previous
-    sample is at least `_DRIVE_MIN_RATE_DEG_S`), selected by total elevation
-    travel. Adjacent same-direction runs separated only by brief stationary
-    pauses are merged, whereas runs separated by an opposing qualifying run
-    are not bridged across — so a reverse pre-slew or trailing slew is
-    flagged rather than included, and long stationary holds cannot zero out
-    the direction. Samples before onset + ``settle_s`` and after the drive
-    end are flagged. A (scan, antenna) with no such run and the NaN pad are
-    never flagged.
+    Per (scan, antenna), the drive is the same-direction segment of moving
+    runs with the largest elevation travel; reversals of less than
+    `_DRIVE_MIN_TRAVEL_DEG` inside it are bridged. Samples before onset +
+    ``settle_s`` and after the drive end are flagged. A (scan, antenna)
+    whose drive travels less than min(`_DRIVE_MIN_TRAVEL_DEG`, half the
+    elevation range) and the NaN pad are never flagged.
     """
     t_all = ds["time_utc"].transpose("scan", "time").values.astype(np.float64)
     za = ds["zenith_angle"].transpose("scan", "antenna", "time").values

@@ -70,9 +70,6 @@ _OM_TIMEOUT_S = 15.0
 # archive (empirical lower bound, no authoritative reference). Observations
 # starting before this are routed to AFGL without an HTTP round-trip.
 _OM_HRRR_ARCHIVE_START = "2021-03-23"
-# The historical-forecast archive can lag 1–2 days behind UTC today while
-# /v1/forecast still serves recent gfs_hrrr runs; retry once against forecast
-# on _NoPressureLevelData within this window.
 _OM_RECENT_ARCHIVE_FALLBACK_DAYS: int = 2
 
 _OM_PRESSURE_LEVELS: list[int] = list(range(825, 75, -25))
@@ -387,7 +384,9 @@ def _process_open_meteo_grid(
     afgl_climatology: str,
 ) -> tuple[u.Quantity, u.Quantity, u.Quantity]:
     """Validate per-scan finiteness, stitch AFGL upper levels, and clip per scan."""
-    _require_finite_open_meteo_per_scan(t_grid, h_grid, hour_unix_s, scan_starts)
+    _require_finite_open_meteo_per_scan(
+        p_grid, t_grid, h_grid, hour_unix_s, scan_starts, per_scan_surface_hPa
+    )
     p_grid, t_grid, h_grid = _stitch_afgl_upper(
         p_grid, t_grid, h_grid, afgl_climatology
     )
@@ -402,25 +401,25 @@ def _process_open_meteo_grid(
 
 
 def _require_finite_open_meteo_per_scan(
+    p_grid: u.Quantity,
     t_grid: u.Quantity,
     h_grid: u.Quantity,
     hour_unix_s: np.ndarray,
     scan_starts_mjd_s: np.ndarray,
+    surface_pressures_hPa: np.ndarray,
 ) -> None:
-    """Verify every scan's selected hour has ≥ 1 finite (T, H₂O) Open-Meteo level.
-
-    Must run *before* :func:`_stitch_afgl_upper` so an all-NaN Open-Meteo hour
-    cannot silently survive as a stratosphere-only AFGL-topped profile.
-    """
+    """Require a finite level below the surface and ≥ half the levels finite at each scan's hour."""
     hour_idx = _nearest_hour_idx(hour_unix_s, scan_starts_mjd_s)
+    p_hPa = p_grid.to(u.hPa).value
     t_K = t_grid.to(u.K).value
     h_vmr = np.asarray(h_grid.value)
     for scan_i, h_i in enumerate(hour_idx):
         finite = np.isfinite(t_K[h_i]) & np.isfinite(h_vmr[h_i])
-        if not np.any(finite):
+        brackets = np.any(finite & (p_hPa >= float(surface_pressures_hPa[scan_i])))
+        if not brackets or 2 * int(finite.sum()) < p_hPa.size:
             raise _NoPressureLevelData(
-                f"no finite open-meteo pressure levels for scan index {scan_i} "
-                f"(hour index {int(h_i)})"
+                f"too few finite open-meteo pressure levels for scan index {scan_i} "
+                f"(hour index {int(h_i)}: {int(finite.sum())} of {p_hPa.size})"
             )
 
 
@@ -660,9 +659,6 @@ def _fetch_open_meteo_url(
     )
     n_hour = hour_unix_s.size
 
-    # Collect per-level arrays of shape (n_hour,). Retain any level with at
-    # least one finite hour; per-scan filtering drops individual NaN hours
-    # when picking each scan's hourly slice.
     temp_by_level: dict[int, np.ndarray] = {}
     rh_by_level: dict[int, np.ndarray] = {}
     for i, (p_level, vname) in enumerate(hourly_pairs):

@@ -29,7 +29,6 @@ from tipopac.atmgrid import (
     DEFAULT_PWV_STEP_MM,
     PwvGrid,
 )
-from tipopac.bands import HIGH_FREQ_DEFAULT
 from tipopac.fit import _TAU_BOUND_TOL, _TAU_HI
 from tipopac.timeutils import assign_groups
 
@@ -50,9 +49,6 @@ __all__ = [
 _PWV_MIN_MM: float = DEFAULT_PWV_MIN_MM
 _PWV_MAX_MM: float = DEFAULT_PWV_MAX_MM
 
-# Upper-bound exclusion threshold matching Stage A's clamped-τ margin,
-# quantized through float32 so float32-stored Stage-A values at _TAU_HI - 1e-6
-# are reliably caught.
 _TAU_UPPER_VALID: float = float(np.float32(_TAU_HI - _TAU_BOUND_TOL))
 
 _TAU_FLOOR_FRAC: dict[str, float] = {"K": 0.048, "Ka": 0.044, "Q": 0.046}
@@ -299,21 +295,11 @@ def attach_stage_b(
 
     # tau_zenith is fit spillover-free (the η·Bg·airmass term lives inside
     # the Stage-A model), so PWV anchors on it directly — no de-bias step.
-    # Across all bands, exclude bound-clamped opacities (tau <= 0 or
-    # tau >= _TAU_HI - 1e-6), non-finite/non-positive errors, and hard
-    # Stage-A failures. Restrict the σ_τ/τ <= 0.5 (fit_success) gate to
-    # high-frequency tipping bands (Ku, K, Ka, Q) so degraded K/Ka/Q tips
-    # cannot pull PWV low while explicit low-band (C, X, …) runs retain
-    # positive interior low-SNR fits without 2σ upward Eddington bias.
     tau_z_in = ds["tau_zenith"]
     tau_err_in = ds["tau_err"]
     shared_tau = ds.attrs.get("mode") in ("tcal_solve", "independent_tau_solve")
 
     if shared_tau:
-        # Under shared-τ global modes, non-passing antennas may carry NaN
-        # tau_err while tau_zenith broadcasts across all antennas. Broadcast
-        # the shared joint tau_err from valid passing cells so every antenna
-        # sees the identical SPW set and keeps identical shared PWV (§6).
         err_valid = tau_err_in.where(np.isfinite(tau_err_in) & (tau_err_in > 0.0))
         if "fit_reason" in ds.data_vars:
             err_valid = err_valid.where(
@@ -341,19 +327,13 @@ def attach_stage_b(
         ok = ds["fit_success"]
         if shared_tau:
             ok = ok.any(dim="antenna")
-        bands_arr = np.asarray(ds.coords["band"].values, dtype=str)
-        high_freq = xr.DataArray(np.isin(bands_arr, HIGH_FREQ_DEFAULT), dims=("spw",))
-        keep = keep & (~high_freq | ok)
+        keep = keep & ok
 
     tau_z_in = tau_z_in.where(keep)
     tau_err_in = tau_err_in.where(keep)
 
     all_grids = list(grids.values())
     grid_min, grid_max, grid_step = _grid_pwv_bounds(all_grids)
-    search_lo = min(float(g.pwv_mm[0]) for g in all_grids) if all_grids else _PWV_MIN_MM
-    search_hi = (
-        max(float(g.pwv_mm[-1]) for g in all_grids) if all_grids else _PWV_MAX_MM
-    )
     pwv, pwv_err = anchor_pwv_grouped(
         tau_z_in.values,
         tau_err_in.values,
@@ -361,8 +341,8 @@ def attach_stage_b(
         freqs_Hz,
         groups,
         bands=ds.coords["band"].values,
-        pwv_min_mm=search_lo,
-        pwv_max_mm=search_hi,
+        pwv_min_mm=0.0,
+        pwv_max_mm=np.inf,
     )
     ds.attrs["stage_b_tau_floor"] = json.dumps(_TAU_FLOOR_FRAC)
     ds.attrs["pwv_grid_min_mm"] = float(grid_min)

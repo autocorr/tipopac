@@ -113,13 +113,7 @@ def _validate_spw_ids(ds: xr.Dataset, n_source_spw: int) -> None:
 
 
 def _remove_existing(path: Path, *, source: Path) -> None:
-    """Remove a pre-existing caltable directory before writing a fresh one.
-
-    Refuses symlinks (including dangling ones), paths equal to, containing, or
-    inside *source*, paths equal to or containing the current working
-    directory, non-directory files, and non-empty directories lacking a
-    casacore ``table.dat`` marker.
-    """
+    """Remove a pre-existing caltable directory; refuse anything that is not a safe caltable."""
     if path.is_symlink():
         raise FileExistsError(
             f"output path is a symlink and will not be overwritten: {path}"

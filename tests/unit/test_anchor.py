@@ -635,79 +635,31 @@ def _make_cx_pwv_grid() -> PwvGrid:
     return PwvGrid(pwv_mm=pwv, freq_Hz=freq, tau_z=tau, tb_z=tb, pwv_unscaled_mm=5.0)
 
 
-def test_attach_stage_b_low_band_cx_avoids_eddington_selection_bias() -> None:
-    """Explicit C/X runs keep positive low-SNR poorly_identified cells without 2σ upward bias."""
-    grid = _make_cx_pwv_grid()
-    pwv_true = 6.0
-    freqs = np.concatenate(
-        [np.linspace(4.5e9, 7.5e9, 8), np.linspace(8.5e9, 11.5e9, 8)]
-    )
-    bands = np.array(["C"] * 8 + ["X"] * 8, dtype="U4")
-    tau_true, _ = grid.lookup(pwv_true, freqs)
-
-    n_ant = 120
-    sigma_tau = 0.0055
-    rng = np.random.default_rng(2026)
-    tau_noisy = tau_true[None, None, :] + rng.normal(
-        0.0, sigma_tau, size=(1, n_ant, freqs.size)
-    )
-    # Bounded Stage A clamps negative slopes to 0.0.
-    tau_z = np.maximum(tau_noisy, 0.0).astype(np.float32)
-    tau_err = np.full_like(tau_z, sigma_tau, dtype=np.float32)
-    # Stage A marks cells with tau == 0 or sigma_tau / tau > 0.5 as poorly_identified.
-    ok = (tau_z > 0.0) & (tau_err / np.maximum(tau_z, 1e-9) <= 0.5)
-    # Confirm most cells genuinely fail the 2σ SNR cut (the low-band regime).
-    assert float(ok.mean()) < 0.5
-    fit_reason = np.where(ok, "ok", "poorly_identified").astype(object)
-
-    ds = xr.Dataset(
-        {
-            "tau_zenith": (("scan", "antenna", "spw"), tau_z),
-            "tau_err": (("scan", "antenna", "spw"), tau_err),
-            "fit_success": (("scan", "antenna", "spw"), ok),
-            "fit_reason": (("scan", "antenna", "spw"), fit_reason),
-        },
-        coords={
-            "scan_time_start": (("scan",), np.array([0.0])),
-            "scan_time_end": (("scan",), np.array([600.0])),
-            "band": (("spw",), bands),
-        },
-    )
-    attach_stage_b(ds, {0: grid}, freqs, group_duration_s=None)
-
-    pwv_vals = ds["pwv"].values[0]
-    assert np.all(np.isfinite(pwv_vals))
-    # Unconditional fit_success masking biases median PWV above ~20 mm; retaining
-    # positive interior poorly_identified cells keeps median close to truth.
-    median_pwv = float(np.median(pwv_vals))
-    assert abs(median_pwv - pwv_true) < 3.0, (
-        f"C/X median PWV={median_pwv:.2f} mm biased away from {pwv_true:.2f} mm"
-    )
-
-
-def test_attach_stage_b_low_band_excludes_clamped_nan_err_and_hard_failed() -> None:
-    """Even on C/X bands, clamped, NaN-error, and hard-failed cells are excluded."""
+def test_attach_stage_b_low_band_uses_the_same_gate() -> None:
+    """C/X cells pass the same fit_success, clamp, error and reason gates."""
     grid = _make_cx_pwv_grid()
     pwv_true = 8.0
-    freqs = np.linspace(4.5e9, 11.5e9, 10)
-    bands = np.array(["C"] * 5 + ["X"] * 5, dtype="U4")
+    freqs = np.linspace(4.5e9, 11.5e9, 12)
+    bands = np.array(["C"] * 6 + ["X"] * 6, dtype="U4")
     tau_true, _ = grid.lookup(pwv_true, freqs)
 
     tau_z = tau_true[None, None, :].astype(np.float32).copy()
-    # Large tau_err so every interior cell has sigma_tau/tau > 0.5 (poorly_identified).
-    tau_err = np.full_like(tau_z, 0.02, dtype=np.float32)
-    fit_success = np.zeros_like(tau_z, dtype=bool)
-    fit_reason = np.full(tau_z.shape, "poorly_identified", dtype=object)
+    tau_err = np.full_like(tau_z, 0.001, dtype=np.float32)
+    fit_success = np.ones_like(tau_z, dtype=bool)
+    fit_reason = np.full(tau_z.shape, "ok", dtype=object)
 
-    # Inject every forbidden failure mode on low-band SPWs 0..4:
-    tau_z[0, 0, 0] = 0.0  # lower-bound clamped
-    tau_z[0, 0, 1] = np.float32(1.0 - 1e-6)  # upper-bound clamped (float32)
-    tau_z[0, 0, 2] = 0.5  # high_chi2 hard failure with corrupted finite tau
+    tau_z[0, 0, 0] = 0.0
+    tau_z[0, 0, 1] = np.float32(1.0 - 1e-6)
+    tau_z[0, 0, 2] = 0.5
     fit_reason[0, 0, 2] = "high_chi2"
-    tau_z[0, 0, 3] = 0.5  # fit_failed hard failure with corrupted finite tau
+    tau_z[0, 0, 3] = 0.5
     fit_reason[0, 0, 3] = "fit_failed"
-    tau_z[0, 0, 4] = 0.5  # non-finite error
+    tau_z[0, 0, 4] = 0.5
     tau_err[0, 0, 4] = np.nan
+    tau_z[0, 0, 5] = 0.001
+    tau_err[0, 0, 5] = 0.0008
+    fit_success[0, 0, 5] = False
+    fit_reason[0, 0, 5] = "poorly_identified"
 
     ds = xr.Dataset(
         {

@@ -272,22 +272,27 @@ def test_build_pwv_grid_with_afgl_profile() -> None:
 
 
 def _stub_dispatch(monkeypatch) -> dict[str, int]:
-    """Replace both am dispatch paths with counters; return the counters."""
+    """Replace am dispatch with counters; return the counters."""
+    from contextlib import contextmanager
+
     import tipopac.atmgrid as ag
 
     calls = {"serial": 0, "pool": 0}
     freq = np.array([2.0e10, 2.1e10])
 
-    def fake_serial(scalings, spec, base_cache_dir):
+    def fake_serial(scalings, spec):
         calls["serial"] += 1
         return [(freq, np.full(2, 0.05 * s), np.full(2, 10.0)) for s in scalings]
 
-    def fake_parallel(scalings, spec, base_cache_dir, n_workers):
-        calls["pool"] += 1
-        raise AssertionError("a thread pool was built where none was expected")
+    @contextmanager
+    def fake_am_pool(n_workers):
+        if n_workers is not None and n_workers > 1:
+            calls["pool"] += 1
+            raise AssertionError("a pool was built where none was expected")
+        yield None
 
     monkeypatch.setattr(ag, "_run_serial", fake_serial)
-    monkeypatch.setattr(ag, "_run_parallel", fake_parallel)
+    monkeypatch.setattr(ag, "am_pool", fake_am_pool)
     return calls
 
 
@@ -317,119 +322,39 @@ def test_build_pwv_grid_runs_serially_without_a_pool(monkeypatch, n_workers) -> 
 def test_build_pwv_grid_uses_a_pool_when_asked(monkeypatch) -> None:
     """`n_workers > 1` still dispatches to the pool, so the guard is not blanket."""
     _stub_dispatch(monkeypatch)
-    with pytest.raises(AssertionError, match="thread pool"):
+    with pytest.raises(AssertionError, match="a pool was built"):
         _build_stubbed(n_workers=2)
 
 
-def test_build_pwv_grid_thread_pool_reuses_isolated_cache_dirs(monkeypatch) -> None:
-    """Real multi-threaded build emits no DeprecationWarning and isolates cache dirs."""
-    import threading
-    import time
-    import warnings
-    from pathlib import Path
+@pytest.mark.slow
+def test_shared_am_pool_matches_serial_build() -> None:
+    """Grids built on one shared spawn pool equal the serial build."""
+    import amwrap
 
-    import amwrap.driver as am_driver
-    import pandas as pd
+    from tipopac.atmgrid import am_pool
 
-    import tipopac.atmgrid as ag
-
-    probe_calls: list[tuple[bool, threading.Thread]] = []
-    lock = threading.Lock()
-    in_use: set[str] = set()
-    seen_dirs: list[str] = []
-    overlap_barrier = threading.Barrier(2, timeout=2.0)
-    barrier_broken = False
-
-    def fake_get_executable(parallel: bool = False) -> object:
-        probe_calls.append((parallel, threading.current_thread()))
-        return object()
-
-    class _FakeModel:
-        def __init__(self, target_pwv_mm: float | None) -> None:
-            self.pwv = 5.0 * u.mm
-            self._target_pwv_mm = target_pwv_mm
-
-        def run(
-            self, *, parallel: bool = False, cache_dir: str | None = None
-        ) -> pd.DataFrame:
-            nonlocal barrier_broken
-            assert parallel is False
-            assert cache_dir is not None
-            assert Path(cache_dir).is_dir()
-            assert probe_calls, "get_executable must run before worker tasks"
-
-            with lock:
-                assert cache_dir not in in_use, (
-                    f"concurrent workers shared cache_dir {cache_dir}"
-                )
-                in_use.add(cache_dir)
-                seen_dirs.append(Path(cache_dir).name)
-                should_sync = not barrier_broken and len(seen_dirs) <= 2
-
-            try:
-                if should_sync:
-                    try:
-                        overlap_barrier.wait()
-                    except threading.BrokenBarrierError:
-                        barrier_broken = True
-                else:
-                    time.sleep(0.005)
-                pwv = float(self._target_pwv_mm or 0.0)
-                return pd.DataFrame(
-                    {
-                        "frequency": [20.0, 21.0],
-                        "opacity": [0.05 * pwv, 0.06 * pwv],
-                        "brightness_temperature": [10.0 + pwv, 11.0 + pwv],
-                    }
-                )
-            finally:
-                with lock:
-                    in_use.remove(cache_dir)
-
-    def fake_am_model(
-        pressure_Pa,
-        temperature_K,
-        h2o_vmr,
-        freq_min_Hz=18e9,
-        freq_max_Hz=26.5e9,
-        freq_step_Hz=10e6,
-        target_pwv_mm=None,
-    ):
-        return _FakeModel(target_pwv_mm=target_pwv_mm)
-
-    monkeypatch.setattr(am_driver, "get_executable", fake_get_executable)
-    monkeypatch.setattr(ag, "_am_model", fake_am_model)
-
-    # Keep a background thread alive so any fork() would trigger Python 3.13's
-    # multi-threaded fork DeprecationWarning.
-    stop_bg = threading.Event()
-    bg = threading.Thread(target=stop_bg.wait, daemon=True)
-    bg.start()
-    try:
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            grid = build_pwv_grid(
-                np.array([1e5, 5e4]) * u.Pa,
-                np.array([280.0, 250.0]) * u.K,
-                np.array([1e-2, 1e-3]) * u.dimensionless_unscaled,
-                freq_min_Hz=20e9,
-                freq_max_Hz=21e9,
-                pwv_min_mm=1.0,
-                pwv_max_mm=6.0,
-                pwv_step_mm=1.0,
-                n_workers=2,
+    kw = dict(
+        freq_min_Hz=20e9,
+        freq_max_Hz=24e9,
+        pwv_min_mm=1.0,
+        pwv_max_mm=6.0,
+        pwv_step_mm=1.0,
+    )
+    profiles = [amwrap.Climatology(name) for name in ("midlatitude_winter", "tropical")]
+    with am_pool(2) as pool:
+        assert pool is not None
+        pooled = [
+            build_pwv_grid(
+                c.pressure, c.temperature, c.mixing_ratio["h2o"], pool=pool, **kw
             )
-    finally:
-        stop_bg.set()
-        bg.join(timeout=2.0)
-
-    deprecations = [w for w in caught if issubclass(w.category, DeprecationWarning)]
-    assert deprecations == [], f"unexpected DeprecationWarning(s): {deprecations}"
-    assert probe_calls == [(False, threading.main_thread())]
-    assert len(seen_dirs) == 6
-    assert set(seen_dirs) == {"w0", "w1"}
-    np.testing.assert_allclose(grid.pwv_mm, np.arange(1.0, 7.0))
-    np.testing.assert_allclose(grid.tau_z[:, 0], 0.05 * grid.pwv_mm)
+            for c in profiles
+        ]
+    for c, grid in zip(profiles, pooled, strict=True):
+        serial = build_pwv_grid(
+            c.pressure, c.temperature, c.mixing_ratio["h2o"], n_workers=1, **kw
+        )
+        np.testing.assert_array_equal(grid.tau_z, serial.tau_z)
+        np.testing.assert_array_equal(grid.tb_z, serial.tb_z)
 
 
 # ---------------------------------------------------------------------------

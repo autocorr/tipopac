@@ -71,15 +71,9 @@ _log = logging.getLogger(__name__)
 # tooltipped points.
 alt.data_transformers.disable_max_rows()
 
-# Fallback ZA domain [deg] and grid density for ElevationCurve when a cell has
-# no valid zenith-angle samples.
 _ELEV_CURVE_FALLBACK_Z_DOMAIN: tuple[float, float] = (30.0, 75.0)
 _ELEV_CURVE_N_GRID: int = 60
 
-# Lower/upper bounds on the residual-RMS heatmap log colour scale [K].
-# A positive floor lets exact-zero and sub-millikelvin cells clamp cleanly to
-# the bottom of viridis without collapsing Vega-Lite's log scale; the upper
-# bound prevents a few outliers from washing out the range.
 _RESIDUAL_RMS_COLOR_MIN_K: float = 1e-3
 _RESIDUAL_RMS_COLOR_MAX_K: float = 100.0
 
@@ -707,7 +701,6 @@ class TauVsFrequency(_QuantityVsFrequency):
                 ],
             )
             _round(df, frequency_GHz=3, tau_zenith=4, tau_err=4)
-            # Log y-axis rejects zero/negative values (e.g. clamped tau_zenith == 0).
             df = df[df["tau_zenith"] > 0.0]
             status_scale = alt.Scale(
                 domain=[True, False], range=[self.COLOR_GOOD, self.COLOR_FLAGGED]

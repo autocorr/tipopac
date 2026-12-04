@@ -288,7 +288,7 @@ def test_attach_profile_raises_on_post_processing_error_without_retry(
 
     def _fake_fetch(*args: object, **kwargs: object) -> object:
         calls["n"] += 1
-        pressure = np.array([800.0, 500.0]) * u.hPa
+        pressure = np.array([900.0, 500.0]) * u.hPa
         temperature = np.array([[280.0, 240.0]]) * u.K
         h2o_vmr = np.array([[1e-3, 1e-5]]) * u.dimensionless_unscaled
         return pressure, temperature, h2o_vmr, np.array([0.0]), {}
@@ -358,7 +358,7 @@ def test_attach_profile_open_meteo_called_once(
     def _fake_fetch(lat, lon, date_start, date_end):
         call_count["n"] += 1
         # 2 hourly slices x 2 levels
-        pressure = np.array([800.0, 500.0]) * u.hPa
+        pressure = np.array([900.0, 500.0]) * u.hPa
         temperature = np.array([[280.0, 240.0], [281.0, 241.0]]) * u.K
         h2o_vmr = np.array([[1e-3, 1e-5], [1.1e-3, 1.05e-5]]) * u.dimensionless_unscaled
         hour_unix_s = np.array([0.0, 3600.0])
@@ -707,6 +707,41 @@ def test_pick_hourly_per_scan_and_clip_raises_on_all_nan_hour() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("t_row", "ok"),
+    [
+        ([290.0, 285.0, np.nan, 250.0], True),
+        ([np.nan, 285.0, 270.0, 250.0], False),
+        ([290.0, np.nan, np.nan, np.nan], False),
+    ],
+)
+def test_require_finite_open_meteo_needs_surface_bracket_and_half_the_levels(
+    t_row: list[float], ok: bool
+) -> None:
+    """A scan hour needs a finite level below the surface and ≥ half the levels finite."""
+    import astropy.units as u
+
+    from tipopac.atmosphere import (
+        _NoPressureLevelData,
+        _require_finite_open_meteo_per_scan,
+    )
+
+    t_scan_mjd_s = np.array([5212036800.0])
+    args = (
+        np.array([825.0, 800.0, 775.0, 500.0]) * u.hPa,
+        np.array([t_row]) * u.K,
+        np.array([[1e-2, 9e-3, 8e-3, 1e-3]]) * u.dimensionless_unscaled,
+        _mjd_s_to_unix_s(t_scan_mjd_s),
+        t_scan_mjd_s,
+        np.array([810.0]),
+    )
+    if ok:
+        _require_finite_open_meteo_per_scan(*args)
+    else:
+        with pytest.raises(_NoPressureLevelData):
+            _require_finite_open_meteo_per_scan(*args)
+
+
 @pytest.mark.parametrize("days_ago", [1, 2])
 def test_fetch_open_meteo_recent_archive_falls_back_to_forecast(
     monkeypatch: pytest.MonkeyPatch, days_ago: int
@@ -863,7 +898,7 @@ def test_attach_profile_partial_day_recent_archive_retries_forecast(
 
     def _fake_fetch_url(lat, lon, date_start, date_end, url):
         called_urls.append(url)
-        pressure = np.array([800.0, 500.0]) * u.hPa
+        pressure = np.array([900.0, 500.0]) * u.hPa
         if url == _OM_ARCHIVE_URL:
             # Morning (hour 0) finite, evening scan (hour 1) all-NaN -> passes
             # np.any(np.isfinite) in _fetch_open_meteo_url, fails per-scan check.

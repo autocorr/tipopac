@@ -235,9 +235,6 @@ def fit_dataset(
             tau0 = global_result["tau0"]
             tau_err_val = global_result["tau_err"]
 
-            # tau_zenith broadcasts equal across ALL antennas (design.md §4.1);
-            # tau_err is written only on passing antennas so screened-out
-            # antennas cannot contribute weight or mark an all-failed slice valid.
             tau_zenith[i_scan, :, i_spw] = tau0
             tau_err[i_scan, passing_idx, i_spw] = tau_err_val
 
@@ -721,9 +718,6 @@ def _screen_antenna(
     if abs(rho) >= _RHO_MAX - 1e-6:
         return {"reason": "fit_failed"}
 
-    # SciPy's TRF interior-point solver stops strictly inside the lower bound
-    # (~1e-21..1e-17) when clamped at τ = 0; snap to exact 0.0 so downstream
-    # tau > 0 checks reliably exclude lower-bound-clamped cells.
     if tau0 <= _TAU_BOUND_TOL:
         tau0 = 0.0
 

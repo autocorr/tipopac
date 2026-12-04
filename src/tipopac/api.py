@@ -50,8 +50,14 @@ _ATM_PROFILE_VARS: frozenset[str] = frozenset(
     }
 )
 _ATM_PROFILE_ATTRS: frozenset[str] = frozenset(
-    {"atm_profile_source", "open_meteo_query", "cloud_cover_query"}
+    {
+        "atm_profile_source",
+        "atm_profile_request",
+        "open_meteo_query",
+        "cloud_cover_query",
+    }
 )
+_DEFAULT_ATM_PROFILE_REQUEST: tuple[str, str] = ("open-meteo", "auto")
 _GRID_VARS: frozenset[str] = frozenset({"pwv_profile_source", "pwv_model"})
 _KNOWN_FIT_VARS: frozenset[str] = (
     (frozenset(schema.OPTIONAL_DATA_VARS) - _ATM_PROFILE_VARS - _GRID_VARS)
@@ -322,8 +328,7 @@ def tipopac(
         Stage-C leverage floor on ``max(airmass) − min(airmass)``; default 0.3.
         Cells below it get NaN ``tcal_fit``/``sigma_tcal``.
     n_workers:
-        Worker-pool size for both the am grid build (threads) and the
-        Stage-A fit (processes). ``None`` or ``≤ 1`` runs both serially.
+        Process-pool size for both the am grid build and the Stage-A fit. ``None`` or ``≤ 1`` runs both serially.
     output_dir:
         Directory for all on-disk outputs (created if missing). Default
         ``Path(".")`` writes into the current working directory. ``None``
@@ -402,6 +407,11 @@ class TippingAnalysis:
         ds.attrs["software_versions"] = json.dumps(self._versions)
         self._grids: dict[int, PwvGrid] = {}
         self._atm_profile_request: tuple[str, str] | None = None
+        if "atm_pressure" in ds.data_vars:
+            stored = ds.attrs.get("atm_profile_request")
+            self._atm_profile_request = (
+                tuple(json.loads(stored)) if stored else _DEFAULT_ATM_PROFILE_REQUEST
+            )
         self._fit_vars: set[Hashable] = set()
         self._fit_attrs: set[Hashable] = set()
         self._base_flag: np.ndarray | None = (
@@ -534,6 +544,7 @@ class TippingAnalysis:
         self._clear_atm_grids()
         self._clear_atm_profile()
         attach_profile(self._ds, source=source, afgl_climatology=afgl_climatology)
+        self._ds.attrs["atm_profile_request"] = json.dumps(list(request))
         self._atm_profile_request = request
 
     def build_atm_grids(
@@ -553,12 +564,12 @@ class TippingAnalysis:
         writes the ``pwv_profile_source(scan,)``
         and ``pwv_model(scan,)`` data vars for provenance. The grids feed
         Stage A's ``T_mean`` and the Stage-B anchor (design.md §6).
-        ``n_workers`` sizes the am thread pool; ``None`` or ``≤ 1``
-        builds the grids serially.
+        ``n_workers`` sizes the am process pool, which is shared by all
+        grids; ``None`` or ``≤ 1`` builds the grids serially.
         """
         import astropy.units as u
 
-        from tipopac.atmgrid import build_pwv_grid
+        from tipopac.atmgrid import am_pool, build_pwv_grid
 
         self._clear_fit_outputs()
         self._clear_atm_grids()
@@ -588,67 +599,69 @@ class TippingAnalysis:
 
         sources_arr = np.full(scan_ids.size, "", dtype=object)
         pwv_model = np.full(scan_ids.size, np.nan, dtype=np.float32)
-        for i, scan_id in enumerate(scan_ids):
-            p_row = pressure_Pa[i].astype(np.float64)
-            t_row = temp_K[i].astype(np.float64)
-            h_row = vmr[i].astype(np.float64)
-            keep = np.isfinite(p_row)
-            p_keep = p_row[keep]
-            t_keep = t_row[keep]
-            h_keep = h_row[keep]
-            # Skip level 0 (each scan's interpolated surface value, which
-            # tracks the per-scan surface clip from atmosphere.py). Upper
-            # levels must match exactly; the 0.2 hPa gate below handles the
-            # surface-level differences.
-            key = (
-                p_keep[1:].tobytes()
-                + t_keep[1:].tobytes()
-                + h_keep[1:].tobytes()
-                + np.asarray(
-                    [freq_min_Hz, freq_max_Hz, freq_step_Hz, pwv_step_mm],
-                    dtype=np.float64,
-                ).tobytes()
-            )
-            p_scan_hPa: float | None = (
-                float(surface_P_hPa[i])
-                if surface_P_hPa is not None and np.isfinite(surface_P_hPa[i])
-                else None
-            )
-
-            grid: PwvGrid | None = None
-            for cached_key, anchor_P, cached_grid in cache:
-                if cached_key != key:
-                    continue
-                if p_scan_hPa is None and anchor_P is None:
-                    grid = cached_grid
-                    break
-                if (
-                    p_scan_hPa is not None
-                    and anchor_P is not None
-                    # 1e-9 slack handles float repr near the inclusive boundary
-                    # (e.g. 850.2 - 850.0 returns 0.20000000000000018).
-                    and abs(p_scan_hPa - anchor_P) <= 0.2 + 1e-9
-                ):
-                    grid = cached_grid
-                    break
-
-            if grid is None:
-                grid = build_pwv_grid(
-                    p_keep * u.Pa,
-                    t_keep * u.K,
-                    h_keep * u.dimensionless_unscaled,
-                    freq_min_Hz=freq_min_Hz,
-                    freq_max_Hz=freq_max_Hz,
-                    profile_source=atm_source,
-                    pwv_step_mm=pwv_step_mm,
-                    freq_step_Hz=freq_step_Hz,
-                    n_workers=n_workers,
+        with am_pool(n_workers) as pool:
+            for i, scan_id in enumerate(scan_ids):
+                p_row = pressure_Pa[i].astype(np.float64)
+                t_row = temp_K[i].astype(np.float64)
+                h_row = vmr[i].astype(np.float64)
+                keep = np.isfinite(p_row)
+                p_keep = p_row[keep]
+                t_keep = t_row[keep]
+                h_keep = h_row[keep]
+                # Skip level 0 (each scan's interpolated surface value, which
+                # tracks the per-scan surface clip from atmosphere.py). Upper
+                # levels must match exactly; the 0.2 hPa gate below handles the
+                # surface-level differences.
+                key = (
+                    p_keep[1:].tobytes()
+                    + t_keep[1:].tobytes()
+                    + h_keep[1:].tobytes()
+                    + np.asarray(
+                        [freq_min_Hz, freq_max_Hz, freq_step_Hz, pwv_step_mm],
+                        dtype=np.float64,
+                    ).tobytes()
                 )
-                cache.append((key, p_scan_hPa, grid))
+                p_scan_hPa: float | None = (
+                    float(surface_P_hPa[i])
+                    if surface_P_hPa is not None and np.isfinite(surface_P_hPa[i])
+                    else None
+                )
 
-            self._grids[int(scan_id)] = grid
-            sources_arr[i] = atm_source
-            pwv_model[i] = grid.pwv_unscaled_mm
+                grid: PwvGrid | None = None
+                for cached_key, anchor_P, cached_grid in cache:
+                    if cached_key != key:
+                        continue
+                    if p_scan_hPa is None and anchor_P is None:
+                        grid = cached_grid
+                        break
+                    if (
+                        p_scan_hPa is not None
+                        and anchor_P is not None
+                        # 1e-9 slack handles float repr near the inclusive boundary
+                        # (e.g. 850.2 - 850.0 returns 0.20000000000000018).
+                        and abs(p_scan_hPa - anchor_P) <= 0.2 + 1e-9
+                    ):
+                        grid = cached_grid
+                        break
+
+                if grid is None:
+                    grid = build_pwv_grid(
+                        p_keep * u.Pa,
+                        t_keep * u.K,
+                        h_keep * u.dimensionless_unscaled,
+                        freq_min_Hz=freq_min_Hz,
+                        freq_max_Hz=freq_max_Hz,
+                        profile_source=atm_source,
+                        pwv_step_mm=pwv_step_mm,
+                        freq_step_Hz=freq_step_Hz,
+                        n_workers=n_workers,
+                        pool=pool,
+                    )
+                    cache.append((key, p_scan_hPa, grid))
+
+                self._grids[int(scan_id)] = grid
+                sources_arr[i] = atm_source
+                pwv_model[i] = grid.pwv_unscaled_mm
 
         _log.info(
             "PwvGrid cache: built %d unique grid(s) for %d scan(s)",
